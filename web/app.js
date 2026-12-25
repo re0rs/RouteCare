@@ -69,7 +69,16 @@ function nodeform(i,seed={}){const n=stops()[i]||seed;picked=null;
  $('#lookup').onclick=async()=>{try{const data=await api('search',{keywords:$('#modal [name=name]').value});const results=$('#results');results.replaceChildren();for(const poi of data.pois.slice(0,5)){const b=document.createElement('button');b.type='button';b.textContent=poi.name+' · '+poi.cityname;b.onclick=()=>{const [lng,lat]=poi.location.split(',').map(Number);picked={lng,lat};$('#modal [name=name]').value=poi.name;results.textContent='已选位置'};results.append(b)}if(!data.pois.length)results.textContent='没有匹配地点';}catch(e){notify(e.message)}};
 }
 let currentNode=0;
-function details(i){currentNode=i;const n=stops()[i];const navigation=t.demo?'<span class="notice">固定数据示例地点</span>':'<a class="primary" href="'+esc(navLink(n,n.mode))+'" target="_blank" rel="noopener">用高德打开</a>';modal(n.name,'<p class="note">'+esc(n.note||'暂无备注')+'</p><div class="shareactions">'+navigation+btn('at','打卡','camera')+btn('change','编辑','pencil')+btn('earlier','提前一站','arrow-up')+btn('remove','移除','trash-2')+'</div>')}
+function details(i) {
+ currentNode=i;
+ const n=stops()[i];
+ const members=t.members?.length && n.kind==='end' ? t.members : [{mode:n.mode}];
+ const navigation=t.demo?'<span class="notice">固定数据示例地点</span>':members.map(person=>{
+   const label=person.name ? person.name+' · '+modes[person.mode]+'导航' : '用高德打开';
+   return '<a class="primary" href="'+esc(navLink(n,person.mode))+'" target="_blank" rel="noopener">'+esc(label)+'</a>';
+ }).join('');
+ modal(n.name,'<p class="note">'+esc(n.note||'暂无备注')+'</p><div class="shareactions">'+navigation+btn('at','打卡','camera')+btn('change','编辑','pencil')+btn('earlier','提前一站','arrow-up')+btn('remove','移除','trash-2')+'</div>');
+}
 async function dispatch(a){
  if(t.demo && ['calculate','suggest','handoff'].includes(a)) {notify('示例行程使用固定地点。请用“帮我规划”生成可导航的真实行程。');return}
  if(a==='webstart'){recorder.start(t.id);return}

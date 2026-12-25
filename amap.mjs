@@ -1,6 +1,7 @@
 const services = {
   search: 'place/text', around: 'place/around', walk: 'direction/walking',
-  car: 'direction/driving', ride: 'direction/bicycling'
+  car: 'direction/driving', ride: 'direction/bicycling', bus:'direction/transit/integrated',
+  forecast:'../v4/etd/driving', staticmap:'../v3/staticmap'
 };
 
 export class MapError extends Error {
@@ -19,13 +20,18 @@ export async function queryMap(tool, params, signal) {
   let response, data;
   try {
     response = await fetch(url, {signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])])});
+    if (response.ok && tool==='staticmap' && response.headers.get('content-type')?.startsWith('image/')) {
+      return {type:response.headers.get('content-type'),content:Buffer.from(await response.arrayBuffer())};
+    }
     if (response.ok) data = await response.json();
   } catch {
     throw new MapError('高德请求中断或超时', true);
   }
   if (!response.ok) throw new MapError('高德服务返回 HTTP ' + response.status, response.status === 429 || response.status >= 500);
-  if (data?.status !== '1') {
-    const code = String(data?.infocode ?? '未知');
+  if (tool==='forecast' && String(data?.errcode)==='0') return data;
+  if (data?.status !== '1' || tool==='forecast' || tool==='staticmap') {
+    const code = String(data?.infocode ?? data?.errcode ?? '未知');
+    if (tool==='forecast' && code==='10012') throw new MapError('高德未来驾车规划未开通（10012）');
     throw new MapError('高德服务返回 ' + code, ['10004','10015','10016','10021','10019','10020'].includes(code));
   }
   return data;

@@ -1,0 +1,96 @@
+.planner{box-shadow:0 6px 26px #17342507;overflow-wrap:anywhere}
+.rc-intro,.rc-footer,.rc-status,.rc-member,.rc-slider{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.rc-intro{margin-bottom:14px}
+.rc-intro h2,.rc-summary h2{margin:0;font-size:21px}
+.rc-intro .task-history{min-width:0;width:36%;margin:0}
+.rc-intro .task-history select{font-size:12px;padding:7px 10px}
+#plan-start textarea{padding:14px 16px;background:#f8faf6;border-color:#d9e4d7;border-radius:12px;resize:vertical;min-height:78px}
+.plan-tools{align-items:center;gap:6px}
+.plan-tools .primary{margin-left:auto;min-width:122px}
+.rc-preset,.rc-tabs button,.rc-pois button{padding:7px 11px;border-radius:20px;color:#436054;background:#f0f4ee;font-size:12px}
+.rc-preset:hover,.rc-pois button:hover{background:#e9f2df}
+.rc-footer{color:var(--sub);font-size:13px;margin-top:10px}
+.rc-footer .plan-sync{margin:0}
+.rc-footer button{padding-right:0}
+.rc-mission{margin-top:18px;border-top:1px solid var(--line)}
+.rc-status{padding:18px 0}
+.rc-status h3{margin-top:4px;line-height:1.5}
+.rc-status button,.rc-slider button{flex-shrink:0}
+.rc-tabs,.rc-pois,.rc-poi-list,.rc-legend,.rc-options,.rc-secondary{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.rc-tabs:not(:empty){margin-bottom:12px}
+.rc-mission button.selected,.rc-map-controls .enabled{background:#245c43;color:white}
+.rc-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(295px,1fr);gap:20px;align-items:start}
+.rc-grid>*{min-width:0}
+.rc-visual{position:relative}
+.rc-map{height:clamp(320px,44vh,520px);width:100%;border:1px solid #d6dfd3;border-radius:13px;overflow:hidden;background:#edf0e7;position:relative;isolation:isolate}
+.rc-surface,.rc-basemap,.rc-lines,.rc-pins{position:absolute;inset:0;width:100%;height:100%;user-select:none}
+.rc-surface{cursor:grab;touch-action:none}
+.rc-basemap,.rc-lines,.rc-pins{pointer-events:none}
+.rc-surface:active{cursor:grabbing}
+.rc-pin{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;min-width:32px;min-height:32px;text-align:center;white-space:nowrap;font-size:12px;font-weight:650;box-shadow:0 3px 8px #24372745;color:white;border:2px solid white;border-radius:14px 14px 14px 4px}
+.rc-pin.origin{background:#245c43}
+.rc-pin.destination{background:#2d6041;border-radius:14px 14px 4px 14px}
+.rc-pin.facility{min-width:26px;min-height:26px;font-size:11px;background:#b75d26;border-radius:50%;transform:translate(-50%,-50%)}
+.rc-pin.stopover{background:#7850a3}
+.rc-map-controls{position:absolute;right:10px;top:10px;display:grid;gap:1px;background:#dee5de;box-shadow:0 2px 9px #22432922;border-radius:8px;overflow:hidden}
+.rc-map-controls button{background:#fff;width:40px;min-height:38px;font-weight:600;font-size:12px}
+.rc-map-controls button:nth-child(-n+2){font-size:20px}
+.rc-map-error:not(:empty){position:absolute;left:10px;top:10px;padding:5px 8px;font-size:12px;color:#825732;background:white;border-radius:4px}
+.rc-detail:not([hidden]){position:relative;padding:12px 34px 12px 12px;margin-top:8px;border:1px solid #d5e2d5;border-radius:10px;background:#f6faf3;font-size:13px;line-height:1.7}
+.rc-detail .outline{margin-right:6px}
+.rc-close{position:absolute;top:5px;right:4px;font-size:20px}
+.rc-legend{font-size:11px;color:#53675d;margin:9px 0}
+.rc-legend b{display:inline-block;width:12px;height:4px;border-radius:4px;vertical-align:middle;margin-right:3px}
+.rc-c0{background:#13a267}.rc-c1{background:#e7a221}.rc-c2{background:#e74b39}.rc-c3{background:#942838}.rc-c4{background:#87918f}
+.route-tag{font-weight:550;background:#edf3ec;color:#315b44;padding:4px 6px;border-radius:5px}
+.rc-legend .quiet{margin-left:auto;padding:4px}
+.rc-slider{padding:6px 0 12px;border-bottom:1px solid #e3e9df}
+.rc-slider label{flex:1;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.rc-slider input{accent-color:var(--green);padding:0;cursor:pointer}
+.rc-pois{margin:12px 0 4px;font-size:12px}
+.rc-poi-list .quiet{padding:6px 0;color:#456c56;text-align:left}
+.rc-summary{padding:4px 0 12px}
+.rc-meta,.rc-hint,.rc-delta,.rc-charge{font-size:12px;line-height:1.75;color:#637467;margin:7px 0}
+.rc-hint{color:#865e2e}
+.rc-delta,.rc-charge{padding:10px 12px;background:#f2f6ed;color:#34573f;border-radius:9px}
+.rc-charge p{margin-top:5px}
+.rc-totals{font-size:13px;margin:10px 0}
+.rc-totals strong{font-size:26px;color:#265e46;letter-spacing:-.6px;vertical-align:middle}
+.rc-member{width:100%;text-align:left;padding:12px 6px;border-top:1px solid var(--line);font-size:13px}
+.rc-member>span:nth-child(2){flex:1}
+.rc-member small{display:block;font-size:11px;margin-top:4px;line-height:1.6}
+.rc-member b{white-space:nowrap}
+.rc-member.selected{border-radius:8px}
+.rc-member.selected small{color:#e2f0e4}
+.rc-avatar{border-radius:50%;display:grid;place-items:center;width:28px;height:28px;background:#e6efdf;color:#325f47}
+.rc-summary .primary{width:100%}
+.rc-conditions,.rc-trace{border-top:1px solid var(--line);padding:12px 0;font-size:13px}
+.rc-mission summary{cursor:pointer;color:#34593f;font-weight:600}
+.rc-config{display:grid;gap:12px;margin:14px 0}
+.rc-fields:not([hidden]),.rc-person{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(112px,1fr))}
+.rc-fields input,.rc-person input,.rc-person select{min-height:39px}
+.rc-config label{min-width:0}
+.rc-person{padding:8px 0;grid-template-columns:1fr 2fr 1.2fr 1.2fr auto;align-items:end}
+.rc-config button{justify-self:start}
+.rc-toggle{display:inline-flex;gap:6px;align-items:center;padding:6px 2px}
+.rc-toggle input{width:auto;accent-color:var(--green)}
+.rc-trace div,.rc-trace p{margin-top:8px}
+.rc-secondary{margin-bottom:8px}
+@media(max-width:1000px){
+  .rc-grid{grid-template-columns:1fr;gap:10px}
+}
+@media(max-width:650px){
+  .rc-intro h2{font-size:18px}
+  .rc-intro .task-history{width:41%}
+  .rc-preset{font-size:11px;padding:6px 8px}
+  .plan-tools .primary{width:100%;margin-top:5px}
+  .rc-footer button{font-size:11px;white-space:nowrap}
+  .rc-person{grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line)}
+  .rc-map{height:345px}
+  .rc-tabs{flex-wrap:nowrap;overflow:auto;white-space:nowrap}
+  .rc-legend{gap:5px}
+  .rc-grid{gap:4px}
+  .rc-summary h2{font-size:19px}
+  .rc-secondary button{font-size:12px}
+  .rc-status h3{font-size:14px}
+}

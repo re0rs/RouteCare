@@ -4,23 +4,27 @@ import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {decide, extract, interpret} from './walk-plan.mjs';
 import {exampleResponse, queryMap} from './amap.mjs';
+import {consultModel,modelEnabled,planMission} from './agents.mjs';
+import {legacyWalk,parseTrip,applyFields} from './intent.mjs';
+import {extractMap} from './directions.mjs';
 
 const failure = (message, status=400) => Object.assign(new Error(message),{status});
 const uuid = /^[0-9a-f-]{36}$/i;
 const leaseMs = process.env.NODE_ENV === 'test' ? 1500 : 15000;
 function view(job) {
-  const {evidence,changes,attempts,...visible} = job;
-  if (visible.draft) {
+  const {evidence,changes,attempts,modelInput,manual,undo,...visible} = job;
+  if (visible.draft && !job.mission) {
     // Geometry is only needed for the recommended itinerary.
     visible.draft={...visible.draft,options:visible.draft.options.map(o=>({...o,
       out:o.out && {minutes:o.out.minutes},back:o.back && {minutes:o.back.minutes}}))};
   }
-  return {...visible,completed:Object.keys(evidence).length};
+  return {...visible,canUndo:!!undo,completed:Object.keys(evidence).length};
 }
 function applyDecision(job, decision) {
   job.status = decision.status || 'running';
   job.message = decision.message;
   job.choices = decision.choices;
+  job.choiceKey = decision.choiceKey;
   job.draft = decision.draft;
 }
 async function body(req) {
@@ -46,10 +50,10 @@ export function openTasks(filename) {
   const aborters = new Map();
   async function advance(row) {
     const job = JSON.parse(row.data);
-    const decision = decide(job);
+    const decision = job.mission ? planMission(job) : decide(job);
     applyDecision(job,decision);
     if (!decision.step) { write(row,job); return; }
-    const {key,tool,params} = decision.step;
+    const {key,tool,params,role,label,optional} = decision.step;
     const attempt = (job.attempts[key] || 0) + 1;
     if (job.budget <= 0 || attempt > 3) {
       job.status='blocked';
@@ -63,18 +67,30 @@ export function openTasks(filename) {
     if (!write(row,job,Date.now()+leaseMs,lease)) return;
     const controller = new AbortController();
     aborters.set(row.id,controller);
-    let due = Date.now();
+    let due = Date.now()+150;
     try {
-      const data = job.demo ? exampleResponse(tool,params) : await queryMap(tool,params,controller.signal);
-      job.evidence[key] = {at:Date.now(),value:extract(decision.step,data)};
+      if (tool==='decompose' || tool==='analyze') {
+        const value=await consultModel(decision.step,controller.signal);
+        job.evidence[key]={at:Date.now(),value};
+      } else {
+        const data = job.demo ? exampleResponse(tool,params) : await queryMap(tool,params,controller.signal);
+        const value=job.mission ? extractMap(decision.step,data) : extract(decision.step,data);
+        job.evidence[key] = {at:Date.now(),value};
+      }
     } catch (e) {
       const retry = e.retryable && attempt < 3 && job.budget > 0;
-      job.status = retry ? 'retrying' : 'blocked';
-      job.message = decision.message+'：'+e.message+(retry?'，稍后自动重试。':'');
-      due = retry ? Date.now()+1000*2**attempt : null;
+      if (optional && !retry) {
+        const error=tool==='decompose'||tool==='analyze'?'模型暂不可用，沿用本地规划':e.message;
+        job.evidence[key]={at:Date.now(),value:null,error};
+      } else {
+        job.status = retry ? 'retrying' : 'blocked';
+        job.message = decision.message+'：'+e.message+(retry?'，稍后自动重试。':'');
+        due = retry ? Date.now()+1000*2**attempt : null;
+      }
     } finally {
       if (aborters.get(row.id) === controller) aborters.delete(row.id);
     }
+    if(role && job.evidence[key]) job.trace=[...(job.trace||[]).slice(-39),{role,label,tool,at:Date.now(),error:job.evidence[key].error}];
     // Revision changes, cancellation and expired/reclaimed leases increment version.
     write({...row,version:row.version+1},job,due);
   }
@@ -105,8 +121,12 @@ export function openTasks(filename) {
     if (extra || (id && !uuid.test(id))) throw failure('未找到委托',404);
     const send = value => res.end(JSON.stringify(value));
     if (req.method==='GET' && !id) {
-      const jobs = db.prepare('SELECT data FROM tasks WHERE owner=? ORDER BY updated DESC').all(owner).map(r=>view(JSON.parse(r.data)));
-      return send({configured:!!process.env.AMAP_WEB_KEY,jobs});
+      const jobs = db.prepare('SELECT data FROM tasks WHERE owner=? ORDER BY updated DESC').all(owner).map(r=>{
+        const job=JSON.parse(r.data);
+        if (url.searchParams.has('brief')) return {id:job.id,text:job.text,demo:job.demo,status:job.status,rev:job.rev};
+        return view(job);
+      });
+      return send({configured:!!process.env.AMAP_WEB_KEY,model:modelEnabled(),jobs});
     }
     if (req.method==='POST' && !req.headers['content-type']?.startsWith('application/json')) throw failure('需要 JSON 请求',415);
     if (!id && req.method==='POST') {
@@ -115,8 +135,11 @@ export function openTasks(filename) {
       const prior = db.prepare('SELECT data FROM tasks WHERE owner=? AND request=?').get(owner,f.requestId);
       if (prior) return send(view(JSON.parse(prior.data)));
       if (db.prepare('SELECT count(*) AS n FROM tasks WHERE owner=?').get(owner).n >= 50) throw failure('请先删除已完成的委托。');
-      const job = {id:randomUUID(),rev:1,text:f.text.trim(),intent:interpret(f.text),demo:f.demo===true,status:'running',message:'已收到委托',budget:24,attempts:{},evidence:{},changes:[]};
+      const mission=f.demo!==true && !legacyWalk(f.text,f.fields);
+      const intent=mission ? applyFields(parseTrip(f.text),f.fields) : interpret(f.text);
+      const job = {id:randomUUID(),rev:1,text:f.text.trim(),intent,demo:f.demo===true,mission,status:'running',message:'已收到委托',budget:mission?64:24,attempts:{},evidence:{},changes:[]};
       const now=Date.now();
+      if(mission) Object.assign(job,{modelInput:f.text,manual:f.fields,created:now});
       db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,NULL,1,?)').run(job.id,owner,f.requestId,now,now,JSON.stringify(job));
       return send(view(job));
     }
@@ -136,7 +159,33 @@ export function openTasks(filename) {
     if (job.rev!==f.rev) throw failure('方案已更新，请查看最新版本。',409);
     if (job.status==='cancelled') throw failure('本次规划已取消。',409);
     let due = Date.now();
-    if (action==='revise') {
+    if (job.mission && ['revise','undo','refresh'].includes(action)) {
+      if (action==='undo') {
+        if (!job.undo) throw failure('没有可恢复的版本');
+        job.intent=job.undo;job.undo=null;job.lastEdit='恢复上一版';
+      } else if (action==='revise') {
+        if(f.text && (typeof f.text!=='string'||f.text.length>600)) throw failure('调整要求最多 600 字');
+        job.undo=job.intent;
+        if(f.location) {
+          const place=job.choices?.find(p=>p.location===f.location);
+          if(!place) throw failure('请重新确认地点');
+          job.intent=applyFields(job.intent,{point:{...place,key:job.choiceKey}});
+          job.lastEdit='已选择 '+place.name;
+        } else {
+          const parsed=f.text ? parseTrip(f.text,job.intent) : job.intent;
+          job.intent=applyFields(parsed,f.fields);
+          job.modelInput=f.text;job.manual=f.fields;
+          job.lastEdit=f.text||'已更新出行条件';
+        }
+      } else {
+        for(const [key,e] of Object.entries(job.evidence)) {
+          if(/^(car|forecast|bus):/.test(key) || e.error) delete job.evidence[key];
+        }
+      }
+      const prev=job.draft?.options[job.draft.recommendation];
+      if(prev) job.previous={name:prev.place.name,latest:prev.latest,total:prev.total};
+      job.attempts={};job.budget=64;job.status='running';job.message='正在校验行程与路况';
+    } else if (action==='revise') {
       if (job.draft?.best) {
         const {place,arrival}=job.draft.best;
         job.previous={name:place.name,arrival,stay:job.intent.stay};
@@ -152,7 +201,7 @@ export function openTasks(filename) {
     } else if (action==='retry') {
       if (!['blocked','partial','ready','conflict'].includes(job.status)) throw failure('当前无需重试',409);
       for (const [k,e] of Object.entries(job.evidence)) if (e.value==null || Array.isArray(e.value) && !e.value.length || job.status==='partial' && !job.draft) delete job.evidence[k];
-      job.attempts={};job.budget=24;job.status='running';job.message='正在继续核算';
+      job.attempts={};job.budget=job.mission?64:24;job.status='running';job.message='正在继续核算';
     } else if (action==='cancel') {
       due=null;job.status='cancelled';job.message='规划已取消';
     } else throw failure('未知操作',404);

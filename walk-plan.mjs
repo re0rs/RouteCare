@@ -65,14 +65,14 @@ function question(i) {
   if (i.end <= i.start) return '返站需要晚于出发，请重新给出当天的出发和返站时间。';
   if (!i.interest) return '想步行逛老街吗？本次可为你比较附近的老街。';
 }
-function places(data) {
+export function places(data) {
   if (!Array.isArray(data.pois)) throw Error('高德地点结果缺少 pois 字段。');
   return data.pois.flatMap(p => {
     if (!p?.name || !/^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(p.location)) return [];
     const [lng,lat] = p.location.split(',').map(Number);
     if (Math.abs(lng)>180 || Math.abs(lat)>90) return [];
     const entrance=typeof p.navi?.entr_location==='string' && /^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$/.test(p.navi.entr_location) ? p.navi.entr_location : '';
-    return [{name:p.name,id:p.id || '',location:entrance || p.location,entrance:!!entrance,type:String(p.type || ''),city:String(p.cityname || ''),address:String(p.address || '')}];
+    return [{name:p.name,id:p.id || '',location:entrance || p.location,entrance:!!entrance,type:String(p.type || ''),city:String(p.cityname || ''),adcode:String(p.adcode || ''),address:String(p.address || '')}];
   });
 }
 export function extract(step, data) {
@@ -102,13 +102,14 @@ export function decide(job) {
   const stations = lookup('station','search',{keywords:'苏州站',region:'320500',city_limit:'true',page_size:'12',show_fields:'navi'},'正在高德确认苏州站');
   if (stations.step) return stations;
   const matches = stations.value.filter(p=> (!p.city || p.city.includes('苏州')) && /^(苏州站|苏州火车站)([（(].*[）)])?$/.test(p.name));
-  const station = matches.find(p=>p.location === i.stationLocation) || (matches.length === 1 ? matches[0] : null);
+  const exact=matches.filter(p=>p.name===i.station);
+  const station = matches.find(p=>p.location === i.stationLocation) || (exact.length===1 ? exact[0] : matches.length===1 ? matches[0] : null);
   if (!station && matches.length) return {status:'question', message:'请选择出发和返程使用的车站位置。',choices:matches};
   if (!station) return {status:'partial',message:'高德没有返回可确认的苏州站位置，请稍后重新查询。'};
   const nearby = term => lookup('around:'+station.location+':'+term,'around',{location:station.location,keywords:term,radius:'5000',page_size:'20',show_fields:'navi'},'正在查找苏州站附近的'+term);
   let result = nearby('老街');
   if (result.step) return result;
-  const streets = rows=>rows.filter(p=>(!p.city || p.city.includes('苏州')) && /老街|古街|历史街区|文化街区|山塘街|平江路|历史文化街/.test(p.name) && !/餐饮服务|购物服务|住宿服务|公司企业|停车场|公共厕所/.test(p.type) && p.location !== station.location);
+  const streets = rows=>rows.filter(p=>(!p.city || p.city.includes('苏州')) && /老街|古街|历史街区|文化街区|山塘街|平江路|历史文化街|步行街/.test(p.name) && !/餐饮服务|购物服务|住宿服务|公司企业|停车场|公共厕所/.test(p.type) && !/停车场|售票处|厕所|码头/.test(p.name) && p.location !== station.location);
   let candidates = streets(result.value);
   if (candidates.length < 2) {
     result = nearby('历史文化街区');

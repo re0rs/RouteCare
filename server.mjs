@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {queryMap} from './amap.mjs';
+import {queryMap,MapError} from './amap.mjs';
 import {openTasks} from './tasks.mjs';
 
 const project = fileURLToPath(new URL('.',import.meta.url));
@@ -18,6 +18,16 @@ const server = http.createServer(async(req,res)=>{
     if (u.pathname==='/api/tasks' || u.pathname.startsWith('/api/tasks/')) return await tasks.handle(req,res,u);
     if (u.pathname.startsWith('/api/')) {
       const name=u.pathname.slice(5);
+      if (name==='basemap') {
+        const {location,zoom,size}=Object.fromEntries(u.searchParams);
+        if (!/^-?\d{1,3}(?:\.\d{1,6})?,-?\d{1,2}(?:\.\d{1,6})?$/.test(location) ||
+            !/^(?:[1-9]|1[0-7])$/.test(zoom) || !/^\d{2,4}\*\d{2,4}$/.test(size) ||
+            size.split('*').some(x=>Number(x)>1024)) throw new MapError('底图参数无效');
+        const traffic=u.searchParams.get('traffic')==='1'?'1':'0';
+        const image=await queryMap('staticmap',{location,zoom,size,traffic});
+        res.writeHead(200,{'Content-Type':image.type,'Cache-Control':'private, max-age=120'});
+        return res.end(image.content);
+      }
       if (!allowed.has(name)) throw Object.assign(Error('未知接口'),{status:404});
       const params={};
       for (const k of ['keywords','location','region','origin','destination','cartype']) if (u.searchParams.has(k)) params[k]=u.searchParams.get(k).slice(0,150);
@@ -33,7 +43,7 @@ const server = http.createServer(async(req,res)=>{
     res.setHeader('Content-Type',mime[path.extname(file)]||'application/octet-stream');
     res.end(content);
   } catch(e) {
-    res.writeHead(e.status || (e.code==='ENOENT'?404:e.name==='MapError'||e.retryable!==undefined?503:400),{'Content-Type':'application/json; charset=utf-8'});
+    res.writeHead(e.status || (e.code==='ENOENT'?404:e instanceof MapError?503:400),{'Content-Type':'application/json; charset=utf-8'});
     res.end(JSON.stringify({error:e.code==='ENOENT'?'未找到资源':e.message}));
   }
 });
