@@ -123,7 +123,11 @@ export function routeEditor({browse,mode,selectMode,showMode,expand,notify,plan,
   form.getRouteFields=()=>{
     const fields={origin:origin.input.value.trim(),destination:destination.input.value.trim(),...browse.fields(),
       mode:form.elements.mode.value};
-    if(via.length)fields.waypoints=via.map(item=>({name:item.input.value.trim(),stay:Number(item.stay.value)}));
+    if(initial?.journey)fields.journey={...initial.journey,optimizeOrder:false};
+    if(via.length)fields.waypoints=via.map((item,n)=>{
+      const name=item.input.value.trim(),original=initial?.waypoints?.[n];
+      return {name,stay:Number(item.stay.value),...(original?.rest&&original.name===name?{rest:true}:{})};
+    });
     if(multi){
       fields.legModes=[...via,destination].map(item=>item.select.value);
       fields.mode=fields.legModes[0];

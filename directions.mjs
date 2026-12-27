@@ -8,6 +8,7 @@ export function places(data) {
       ...(p.business?{tag:String(p.business.keytag || p.business.rectag || p.business.tag || '').slice(0,100),
         hours:String(p.business.opentime_today || '').slice(0,100)}:{}),
       ...(p.distance!=='' && Number.isFinite(Number(p.distance)) && p.distance!=null?{distance:Number(p.distance)}:{}),
+      ...(p.citycode?{citycode:String(p.citycode)}:{}),
       type:String(p.type || ''),typecode:String(p.typecode || ''),city:String(p.cityname || ''),adcode:String(p.adcode || ''),address:String(p.address || '')};
   });
 }
@@ -56,16 +57,29 @@ function geometry(steps) {
   }
   return points;
 }
-const amount=v=>v!=null && v!=='' && Number.isFinite(+v) && +v>=0 ? +v : undefined;
+// Empty arrays, booleans and whitespace all coerce to zero in JavaScript.
+function amount(v) {
+  if(typeof v!=='number' && !(typeof v==='string' && v.trim()))return;
+  const number=Number(v);
+  if(Number.isFinite(number) && number>=0)return number;
+}
 function stop(s){
   if(s?.name)return {name:s.name,location:coord(s.location)?s.location:undefined};
+}
+function walkingSteps(steps){
+  return steps.map(s=>{
+    const location=line(s.polyline)[0],value=s.navi?.walk_type;
+    return {type:value==null||value===''?undefined:amount(value),location,
+      seconds:amount(s.cost?.duration??s.duration),meters:amount(s.step_distance??s.distance),road:s.road_name||s.road||''};
+  });
 }
 function transit(path) {
   const paths=[],transfers=[],segments=[];
   function append(kind,part,points,name,from,to){
     const seconds=amount(part.cost?.duration ?? part.drivetime ?? part.duration);
     const segment={kind,name,from:stop(from),to:stop(to),meters:amount(part.distance),
-      minutes:seconds?Math.ceil(seconds/60):undefined};
+      minutes:seconds?Math.ceil(seconds/60):undefined,seconds};
+    if(kind==='walk'&&part.steps?.length)segment.walkSteps=walkingSteps(part.steps);
     if(kind==='metro' && /^\d{1,24}$/.test(part.id))segment.lineId=String(part.id);
     if(points.length>1)segment.pathIndex=paths.push(points)-1;
     segments.push(segment);
@@ -86,6 +100,14 @@ function transit(path) {
 }
 
 export function extractMap(step,data) {
+  if(step.tool==='weather'){
+    const live=data.lives?.[0],area=live||data.forecasts?.[0];
+    if(!area)return null;
+    const {city,adcode,reporttime}=area;
+    if(live)return {city,adcode,reporttime,weather:live.weather,temperature:live.temperature,wind:live.windpower};
+    return {city,adcode,reporttime,days:(area.casts||[]).map(({date,dayweather,nightweather,daytemp,nighttemp,daypower,nightpower})=>
+      ({date,dayweather,nightweather,daytemp,nighttemp,daypower,nightpower}))};
+  }
   if(step.tool==='lineColors')return Object.fromEntries((data.buslines||[])
     .filter(b=>/^\d{1,24}$/.test(b.id) && /^[a-f\d]{6}$/i.test(b.uicolor))
     .map(b=>[b.id,'#'+b.uicolor.toUpperCase()]));
@@ -105,17 +127,19 @@ export function extractMap(step,data) {
   }
   const bus=step.tool==='bus';
   const candidates=bus?data.route?.transits:data.route?.paths;
-  const paths=(candidates||[]).map(path=>normalizePath(path,bus)).filter(Boolean);
+  const paths=(candidates||[]).map(path=>normalizePath(path,bus,step.tool==='walk')).filter(Boolean);
   const [primary,...alternatives]=paths;
   if(!primary)return null;
   if(alternatives.length)primary.alternatives=alternatives;
   return primary;
 }
-function normalizePath(path,bus){
+function normalizePath(path,bus,walk){
   const seconds=Number(path?.cost?.duration ?? path?.duration);
   if (!(seconds>0 && Number(path?.distance)>0)) return null;
   const steps=path.steps || [];
   const route=bus ? transit(path) : {paths:[geometry(steps)]};
+  route.seconds=seconds;
+  if(walk)route.walkSteps=walkingSteps(steps);
   route.minutes=Math.ceil(seconds/60);
   route.meters=Number(path.distance);
   if(path.cost?.tolls!=null)route.tolls=amount(path.cost.tolls);
@@ -171,16 +195,23 @@ export function requestRoute(lookup,from,to,mode,settings,departure,role='拆解
     params.cartype=settings.ev?'1':'0';
     params.show_fields+=',tmcs';
     if (settings.avoid) params.strategy='33';
+    if(settings.routeStrategy)params.strategy=settings.routeStrategy;
   }
   if (mode==='bus') {
-    const city=p=>p.adcode || p.city || lookup('reverse',{location:p.location,extensions:'base'},role,'确认公交所在城市',true).value;
+    const city=p=>p.citycode || p.adcode || p.city || lookup('reverse',{location:p.location,extensions:'base'},role,'确认公交所在城市',true).value;
     params.city1=city(from);
     params.city2=city(to);
     if (!params.city1 || !params.city2) return null;
+    if(settings.routeStrategy)params.strategy=settings.routeStrategy;
     if(settings.meeting || settings.ordered){
       params.date=new Date(departure+8*3600000).toISOString().slice(0,10);
       params.time=drivingTime(departure).replace(':','-');
     }
+  }
+  if(mode==='walk'&&settings.ordered){
+    params.alternative_route='3';
+    params.show_fields+=',navi';
+    if(settings.journey?.cold||settings.journey?.safety?.length)params.isindoor='1';
   }
   if (mode==='walk' || mode==='car') {
     if (from.id) params.origin_id=from.id;
@@ -192,6 +223,6 @@ export function requestRoute(lookup,from,to,mode,settings,departure,role='拆解
   const scheduled=mode==='bus' && (settings.meeting || settings.ordered) && (future || past);
   const enrich=r=>({...r,at,from,to,mode,departure,forecastError,scheduled,
     traffic:future || past ? [] : r.traffic,reference:!scheduled && (future || past)});
-  const include=settings.meeting || settings.direct && !future && !past;
+  const include=settings.meeting || settings.ordered || settings.direct && !future && !past;
   return {...enrich(route),alternatives:include?(alternatives||[]).map(enrich):[]};
 }

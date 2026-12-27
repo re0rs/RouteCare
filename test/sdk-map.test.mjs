@@ -61,10 +61,11 @@ test('JS 地图配置与代理只在上游请求中加入安全密钥',async t=>
     }
   });
   const upstream=[];
+  let respond=()=>new Response('fixture-result');
   const server=http.createServer(async(req,res)=>{
     const u=new URL(req.url,'http://fixture');
     if(u.pathname==='/api/map-config') return res.end(JSON.stringify(mapConfig()));
-    try{await proxySdk(req,res,u,async url=>{upstream.push(url);return new Response('fixture-result');});}
+    try{await proxySdk(req,res,u,async url=>{upstream.push(url);return respond();});}
     catch(e){res.statusCode=e.status;res.end(e.message);}
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -78,6 +79,35 @@ test('JS 地图配置与代理只在上游请求中加入安全密钥',async t=>
     assert.equal(target.origin,'https://'+host);assert.equal(target.pathname,path);
     assert.equal(target.searchParams.get('jscode'),'fixture-private');assert.equal(target.searchParams.get('styleid'),'test');
   }
+  await t.test('TEST-MAP-001 未配置、站点不匹配、请求方式或路径不支持时不调用上游',async()=>{
+    const count=upstream.length;
+    const proxy=base+'/_AMapService';
+    for(const [path,method,status] of [['/v3/log/init?key=other-site','GET',400],['/v3/log/init','POST',405],['/unknown','GET',404]]){
+      const result=await fetch(proxy+path,{method});
+      assert.equal(result.status,status);
+      assert.doesNotMatch(await result.text(),/fixture-private/);
+    }
+    try{
+      delete process.env.AMAP_JS_SECURITY_CODE;
+      assert.equal((await fetch(proxy+'/v3/log/init')).status,503);
+    }finally{process.env.AMAP_JS_SECURITY_CODE='fixture-private';}
+    assert.equal(upstream.length,count);
+  });
+  await t.test('TEST-MAP-002 上游失败隐藏原文，空响应结束请求且不缓存',async()=>{
+    const url=base+'/_AMapService/v4/map/styles/theme';
+    for(const fail of [()=>{throw Error('fixture-private');},()=>new Response('fixture-private',{status:500})]){
+      respond=fail;
+      const result=await fetch(url);
+      assert.equal(result.status,502);
+      assert.doesNotMatch(await result.text(),/fixture-private/);
+    }
+    respond=()=>new Response(null);
+    const empty=await fetch(url);
+    assert.equal(empty.status,200);
+    assert.equal(empty.headers.get('cache-control'),'no-store');
+    assert.equal(await empty.text(),'');
+    assert.equal(upstream.at(-1).hostname,'webapi.amap.com');
+  });
 });
 
 const executable=process.env.ROUTECARE_BROWSER || ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -363,6 +393,83 @@ test('会合标出地铁换乘，地图降级保留车站，同方式备选中�
   await page.locator('.rc-lines').waitFor();
   await page.getByRole('button',{name:/上车 · 甲站/}).press('Enter');
   assert.match(await page.locator('.rc-detail').innerText(),/上车 · 甲站/);
+  assert.deepEqual(errors,[]);
+});
+
+test('会合换店联动地图，调整目标时只提交变更的偏好，保留原有成员约束',{skip:executable?false:'本机缺少浏览器'},async t=>{
+  const {page,base,errors}=await mapPage(t);
+  await page.goto(base);
+  await page.setViewportSize({width:320,height:740});
+  await page.evaluate(async()=>{
+    const {renderMission}=await import('/mission.js');
+    const at=Date.now();
+    const people=['甲','乙'].map(name=>({name,origin:name+'站',mode:'walk',limit:40}));
+    const options=['甲店','乙店'].map((name,n)=>{
+      const place={name,address:'沿街',location:'121,31'};
+      const reports=people.map((person,k)=>{
+        const minutes=n===k?20:30;
+        const leg={from:person,to:place,mode:'walk',minutes,meters:1600,departure:at,at,traffic:[]};
+        return {person,legs:[leg],minutes,meters:1600,arrival:at+minutes*60000};
+      });
+      return {place,reports,longest:30,wait:10,spread:10,total:50,latest:at+1800000,
+        compareWith:1-n,fairness:{maxExtra:10,extra:reports.map(r=>r.minutes-20)}};
+    });
+    const job={text:'找个地方见面',status:'ready',intent:{meeting:true,people,interests:[]},
+      draft:{options,recommendation:0,basis:'fairness',evaluation:{comparable:true},verified:true,
+        expires:at+600000,compare:[],alerts:[],errors:[],facilities:[]}};
+    const root=document.createElement('section');document.body.replaceChildren(root);
+    root.className='task-output';
+    window.edits=[];
+    renderMission(root,job,change=>window.edits.push(change),{
+      reveal:()=>{window.revealed=true;},
+      present:o=>{window.shown=o.place.name;return {destroy(){}};}
+    });
+  });
+  assert.match(await page.locator('.meeting-trade').innerText(),/甲多花 10 分钟/);
+  await page.locator('.meeting-trade button').click();
+  assert.equal(await page.locator('.rc-summary h2').innerText(),'乙店');
+  assert.deepEqual(await page.evaluate(()=>[window.shown,window.revealed]),['乙店',true]);
+  await page.locator('.meeting-reason > summary').click();
+  assert.equal(await page.locator('.meeting-reason').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await page.locator('[data-route="goal-wait"]').click();
+  await page.locator('[data-route="stagger"]').click();
+  assert.deepEqual(await page.evaluate(()=>window.edits),[{fields:{meetingGoal:'wait'}},{fields:{departurePolicy:'flexible'}}]);
+  assert.deepEqual(errors,[]);
+});
+
+test('多程对比可切换地图、采用备选、聚焦步行设施，调整偏好不覆盖硬条件',{skip:executable?false:'本机缺少浏览器'},async t=>{
+  const {page,base,errors}=await mapPage(t);
+  await page.goto(base);
+  await page.setViewportSize({width:320,height:740});
+  await page.evaluate(async()=>{
+    const {renderMission}=await import('/mission.js');
+    const root=document.createElement('section');document.body.replaceChildren(root);root.className='task-output';
+    const at=Date.now(),from={name:'起点',location:'116.3,39.9'},to={name:'终点',location:'116.4,39.9'};
+    const options=[26,39].map((minutes,n)=>{
+      const leg={from,to,mode:'bus',minutes,departure:at,at,meters:3000,traffic:[],paths:[],transferCount:1};
+      const report={person:{name:'我',origin:'起点',place:from,mode:'bus'},legs:[leg],minutes,arrival:at+minutes*60000,meters:3000};
+      return {place:to,reports:[report],total:minutes,longest:minutes,latest:at+minutes*60000,
+        journey:{walkingMeters:n?362:1134,maxWalkSeconds:n?340:800,walkTimeKnown:true,walkDistanceKnown:true,
+          notices:[],maxWalkLeg:1,walkSeconds:n?340:1067,features:[{leg:1,type:4,location:'116.34,39.9'}]}};
+    });
+    const job={id:'ride',status:'ready',intent:{workflow:'route',mode:'bus',interests:[],journey:{maxWalkMinutes:15,goal:'shortWalks'}},
+      draft:{options,recommendation:1,verified:true,expires:at+600000,compare:[],alerts:[],errors:[],facilities:[]}};
+    window.edits=[];
+    renderMission(root,job,(data,a)=>window.edits.push([data,a]),{reveal(){},present(o){
+      window.current=o.total;return {update(){},destroy(){},locate(points){window.focused=points;}};
+    }});
+  });
+  assert.match(await page.locator('.journey-stats').innerText(),/5 分 40 秒/);
+  assert.match(await page.locator('.journey-trade').innerText(),/少走 772 米，多用 13 分钟/);
+  await page.locator('.journey-trade button').click();
+  assert.equal(await page.evaluate(()=>window.current),26);
+  await page.locator('[data-route="adopt"]').click();
+  await page.locator('.journey-info summary').click();
+  await page.locator('[data-route="facility-0"]').click();
+  assert.deepEqual(await page.evaluate(()=>window.focused),['116.34,39.9']);
+  assert.match(await page.locator('.rc-detail').innerText(),/过街天桥/);
+  await page.locator('[data-route="journey-fastest"]').click();
+  assert.deepEqual(await page.evaluate(()=>window.edits),[[{index:0},'adopt'],[{fields:{journey:{goal:'fastest'}}},undefined]]);
   assert.deepEqual(errors,[]);
 });
 

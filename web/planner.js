@@ -169,8 +169,8 @@ export function planner(onAdopt,notify) {
     ]);
     if(!stops)return {...i,points:Object.entries(i.locations||{}).filter(([k])=>isWaypoint(k)||['origin','destination'].includes(k))
       .map(([key,place])=>({...place,key}))};
-    const points=stops.map(({key,place},n)=>({...place,key:key==='via'?waypointKey(n-1):key}));
-    return {...i,points,waypoints:stops.slice(1,-1).map(s=>({name:s.place.name,stay:s.stay}))};
+    const points=stops.map(({key,place},n)=>({...place,key:n>0&&n<stops.length-1?waypointKey(n-1):key}));
+    return {...i,points,waypoints:stops.slice(1,-1).map(s=>({name:s.place.name,stay:s.stay,rest:s.rest}))};
   }
   function openEditor(type,placed,place,initial){
     if(type==='home') {
@@ -358,7 +358,7 @@ export function planner(onAdopt,notify) {
     }
   }
   function send(path,data,method) {
-    if(job?.direct && output.dataset.choice && path.startsWith('/'+job.id+'/')){
+    if(job && output.dataset.choice && path.startsWith('/'+job.id+'/')){
       data={...data,routeChoice:Number(output.dataset.choice)};
     }
     const queue=pending(),last=queue.at(-1);
@@ -416,7 +416,7 @@ export function planner(onAdopt,notify) {
       const current=await api(path);
       if(current.id!==job?.id||current.rev!==job.rev||current.status!=='ready')throw Error('方案有更新，请查看新版本。');
       if(current.draft.expires<=Date.now())return send(path+'/refresh',{rev:current.rev});
-      if(current.direct && Number.isInteger(index)) {
+      if((current.direct||current.draft.options[index]?.journey) && Number.isInteger(index)) {
         const option=current.draft.options[index];
         if(!option || option.unknown || option.reason)throw Error('请先确认可行的路线。');
         current.draft.recommendation=index;

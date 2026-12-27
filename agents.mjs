@@ -3,7 +3,9 @@ import {interpretTurn,modelContext} from './conversation.mjs';
 import {along,midpoint,requestRoute,drivingTime} from './directions.mjs';
 import {distance} from './web/model.js';
 import {agentTools,modelEnabled} from './model-client.mjs';
-import {waypointKey,travelLabels} from './web/itinerary.js';
+import {waypointKey} from './web/itinerary.js';
+import {buildJourneys,journeyMetrics,journeyObjective} from './journey.mjs';
+import {assessMeetings,coverAreas,dominates,feasibleGroup,improvesRoute,meetingCenters,mergePool,placeKey,routeIssue,validMeeting} from './meeting-evaluation.mjs';
 
 const minute=60000;
 export const queryBudget=64;
@@ -28,7 +30,7 @@ function discover(i,lookup,spec) {
     location=midpoint(i.people.map((p,n)=>resolve(lookup,i,'person'+n,p.origin)));
   } else if(anchor==='route' && i.origin && i.destination && !i.roundTrip) {
     const from=resolve(lookup,i,'origin',i.origin),to=resolve(lookup,i,'destination',i.destination);
-    const route=i.mode==='auto'?orderedOption({...i,via:'',waypoints:[],legModes:null},lookup,times(i).departure).reports[0].legs[0]:
+    const route=i.mode==='auto'?orderedOptions({...i,via:'',waypoints:[],legModes:null,direct:true},lookup,times(i).departure)[0].reports[0].legs[0]:
       requestRoute(lookup,from,to,i.mode,i,times(i).departure);
     if(route) location=along(route,.5);
   } else if(['origin','destination'].includes(anchor) && i[anchor]) {
@@ -43,15 +45,64 @@ function discover(i,lookup,spec) {
 // Screen the whole POI pool before spending the route budget. A place can
 // only enter the comparison by reference to a provider result from this turn.
 function screenPlaces(job,i,lookup,spec,pool){
-  if(!pool.length)return [];
-  const places=pool.map(({name,type,address,tag,hours},index)=>({index,name,type,address,tag,hours}));
-  const params={request:job.text,history:job.history?.slice(-4),priority:i.priority,keywords:spec.keywords,places};
+  if(!pool.length)return {eligible:[],pinned:[]};
+  const places=pool.map(({place:{name,type,address,tag,hours},sources},index)=>({
+    index,name,type,address,tag,hours,areas:[...sources]
+  }));
+  const params={request:job.text,history:job.history?.slice(-4),priority:i.priority,keywords:spec.keywords,include:i.includePlaces,places};
   const reply=lookup('screenPlaces',params,'规划 Agent','按活动要求核对候选地点和服务类型').value;
   if(reply?.action==='ask' && reply.question)ask(String(reply.question).slice(0,300));
   const indices=reply?.indices;
   if(reply?.action!=='choose' || !Array.isArray(indices) || new Set(indices).size!==indices.length ||
     indices.some(index=>!Number.isInteger(index)||!pool[index]))blocked('Agent 返回的地点筛选结果无效，请重试。');
-  return meetingCandidates(i,indices.map(index=>pool[index]),spec);
+  const pinned=[];
+  for(const [n,name] of (i.includePlaces||[]).entries()){
+    const index=reply.includeIndices?.[n];
+    if(!indices.includes(index)||!pool[index].sources.has('include:'+name))
+      ask('没有核实到适合本次活动的“'+name+'”，请确认地点名称或区域。');
+    if(!pinned.includes(pool[index].place))pinned.push(pool[index].place);
+  }
+  return {eligible:indices.map(index=>pool[index]),pinned};
+}
+
+function findMeetingPlaces(job,i,lookup,spec,state){
+  const {pool,centers,queries,selected}=state;
+  const origins=i.people.map((p,n)=>resolve(lookup,i,'person'+n,p.origin));
+  const areas=spec.anchor==='center'?meetingCenters(origins,spec.fixedArea?1:Math.floor(6/spec.keywords.length)):[];
+  for(const center of areas){
+    if(!centers.has(center))centers.set(center,centers.size);
+    for(const keyword of spec.keywords){
+      queries.add(JSON.stringify([center,keyword,spec.radius]));
+      const rows=nearby(lookup,center,keyword,spec.radius,'规划 Agent',
+        '会合区域 '+(centers.get(center)+1)+' · 查找'+keyword,true);
+      mergePool(pool,rows,centers.get(center));
+    }
+  }
+  if(!areas.length){
+    const rows=discover(i,lookup,spec);
+    mergePool(pool,rows,'anchor');
+    queries.add(JSON.stringify(spec));
+  }
+  for(const name of i.includePlaces||[]){
+    const params={keywords:name,page_size:'5',show_fields:'navi,business'};
+    if(i.city)params.region=i.city;
+    const rows=lookup('search',params,'规划 Agent','核对指定的对比地点 · '+name).value;
+    mergePool(pool,rows,'include:'+name);
+    queries.add('include:'+name);
+  }
+  if(!pool.size && i.includePlaces?.length)ask('没有核实到指定的对比地点，请确认名称或区域。');
+  const {eligible,pinned}=screenPlaces(job,i,lookup,spec,[...pool.values()]);
+  const capacity=meetingCapacity(i,queries.size);
+  if(pinned.length>capacity)ask('本轮最多可完整核算 '+capacity+' 处，请缩小指定地点范围或明确出行方式。');
+  const places=coverAreas(eligible,capacity,[...new Set([...pinned,...selected])]);
+  state.selected=places;
+  const keys=new Set(places.map(placeKey));
+  const accepted=new Set(eligible.map(e=>placeKey(e.place)));
+  const audit=[...pool.values()].map(e=>({name:e.place.name,sources:[...e.sources],
+    status:keys.has(placeKey(e.place))?'compared':accepted.has(placeKey(e.place))?'budget':'screened'}));
+  const covered=new Set(audit.filter(p=>p.status==='compared').flatMap(p=>p.sources));
+  return {places,screening:{found:pool.size,compared:places.length,centers:centers.size,
+    uncovered:[...centers.values()].filter(x=>!covered.has(x)).length,audit,capacity}};
 }
 
 function transportFacts(l){
@@ -62,11 +113,13 @@ function observations(options) {
   return options.map((o,index)=>({
     index,infeasible:!!(o.unknown || o.reason),issue:o.charging?.issue || o.reason,
     place:o.candidate?.name || o.place.name,address:(o.candidate||o.place).address,
-    totalMinutes:o.total,longest:o.longest,wait:o.wait,spread:o.spread,slack:o.slack,
+    totalMinutes:o.total,longest:o.longest,wait:o.wait,spread:o.spread,slack:o.slack,journey:journeyFacts(o.journey),
+    fairness:o.fairness,variant:o.variant,placeIndex:o.placeIndex,dominatedBy:o.dominatedBy,
     activitySlack:o.onward?.slack,remainingKm:o.charging?.remaining,
     routes:o.reports.map(r=>({person:r.person.name,mode:r.person.mode,departure:r.legs[0] && drivingTime(r.legs[0].departure),minutes:r.minutes,meters:r.meters,
-      arrival:r.arrival?drivingTime(r.arrival):null,stopMinutes:r.stopMinutes,basis:r.basis,
-      legs:r.legs.map(l=>({from:l.from.name,to:l.to.name,mode:l.mode,minutes:l.minutes,reference:l.reference,forecast:l.forecast,...transportFacts(l),
+      arrival:r.arrival?drivingTime(r.arrival):null,stopMinutes:r.stopMinutes,basis:r.basis,choiceId:r.choiceId,
+      legs:r.legs.map(l=>({from:l.from.name,to:l.to.name,mode:l.mode,minutes:l.minutes,stay:l.stay,strategies:l.strategies,
+        departure:localDateTime(l.departure),reference:l.reference,forecast:l.forecast,...transportFacts(l),
         congestion:[...new Set(l.traffic.filter(p=>p.status==='拥堵'||p.status==='严重拥堵').map(p=>p.road))].slice(0,5)}))
     }))
   }));
@@ -74,7 +127,7 @@ function observations(options) {
 
 function missingMeetingDate(i){
   if(!i.meeting || i.date)return '';
-  const clock=i.people.map(p=>p.time||i.time).filter(Boolean);
+  const clock=i.people.flatMap(p=>[p.time||i.time,p.earliest,p.deadline,p.returnTime]).filter(Boolean);
   if(clock.length)return '请复核会合日期，并为已给出的时刻填写全组 date。相对日期按 calendar 换算，未指定日期且时刻未过可用今天。时刻已经过去且原文无法判断日期时请询问用户。';
   return '';
 }
@@ -100,7 +153,7 @@ function infer(job,lookup) {
       next=interpretTurn(job,next,repair);
       result=repair;
       if(result.action==='plan' && missingMeetingDate(next) &&
-        next.people.some(p=>(p.time||next.time) && (p.time||next.time)<drivingTime(at))){
+        next.people.some(p=>[p.time||next.time,p.earliest,p.deadline,p.returnTime].some(t=>t&&t<drivingTime(at)))){
         result={action:'ask',question:'出发时刻已过，请确认会合日期。'};
       }
     }
@@ -152,11 +205,11 @@ function compareTimes(i,best,lookup) {
 }
 // A form submission specifies both endpoints. Preserve the provider's ordering for the user to compare.
 function directRoutes(i,lookup){
-  const [best]=singleOptions(i,lookup);
+  const options=singleOptions(i,lookup);
+  const [best]=options;
   const report=best.reports[0];
   const first=report.legs[0];
-  const options=[best];
-  if(first && !i.via && !i.roundTrip && !best.ordered && i.mode!=='auto'){
+  if(first && !i.via && !i.roundTrip && !best.journey && i.mode!=='auto'){
     for(const leg of first.alternatives||[]){
       options.push(evaluate(best.place,[routeReport(report.person,[leg])],i));
     }
@@ -169,18 +222,30 @@ function directRoutes(i,lookup){
 
 function decideRoute(job,i,lookup) {
   let spec=i.discovery;
+  const search={pool:new Map(),centers:new Map(),queries:new Set(),selected:[]};
   for(let pass=0;pass<2;pass++) {
     let options=[],screening;
-    if(spec) {
-      const places=discover(i,lookup,spec);
-      const candidates=i.meeting?screenPlaces(job,i,lookup,spec,places):places;
-      if(i.meeting)screening={found:places.length,compared:candidates.length};
-      const meetings=i.meeting?meetingOptions(i,lookup,candidates,job):null;
-      options=candidates.map((place,index)=>{
-        const option=meetings?meetings[index]:singleOptions(applyFields(i,{point:{...place,key:spec.target}}),lookup)[0];
-        return {...option,candidate:place,candidateKey:spec.target};
+    if(i.meeting){
+      const found=spec?findMeetingPlaces(job,i,lookup,spec,search):{places:[resolve(lookup,i,'destination',i.destination)]};
+      screening=found.screening;
+      options=meetingOptions(i,lookup,found.places,job);
+      if(spec)for(const o of options)Object.assign(o,{candidate:o.place,candidateKey:spec.target});
+    }else if(spec) {
+      options=discover(i,lookup,spec).flatMap(place=>{
+        const journeys=singleOptions(applyFields(i,{point:{...place,key:spec.target}}),lookup);
+        return journeys.map(option=>({...option,candidate:place,candidateKey:spec.target}));
       });
-    } else options=i.meeting?meetingOptions(i,lookup,[resolve(lookup,i,'destination',i.destination)],job):singleOptions(i,lookup);
+    } else options=singleOptions(i,lookup);
+    const evaluation=i.meeting?assessMeetings(options,i.weight):undefined;
+    if(evaluation)for(const o of options){
+      const better=options.findIndex(a=>dominates(a,o,i.meetingGoal));
+      if(better>=0)o.dominatedBy=better;
+    }
+    // Only an explicit minimization goal restricts the eligible set. For a
+    // balanced or personal request, the Agent weighs the measured tradeoffs.
+    const leaders=evaluation?.leaders[i.meetingGoal];
+    const objective=i.meeting?(leaders && {goal:i.meetingGoal,indices:leaders.filter(n=>options[n].dominatedBy==null)}):
+      journeyObjective(options,i.journey);
 
     const details=options.map(option=>{
       const active=option.candidate?applyFields(i,{point:{...option.candidate,key:option.candidateKey}}):i;
@@ -188,13 +253,28 @@ function decideRoute(job,i,lookup) {
       return {report,compare:compareTimes(active,option,lookup)};
     });
     const {locations,...conditions}=i;
+    const facts=observations(options);
     const params={request:job.text,history:job.history?.slice(-6),conditions,discovery:spec,
       details:details.map(({report,compare})=>({alerts:report.alerts,
         facilities:report.facilities.slice(0,10).map(({name,tag})=>({name,tag})),
         compare:compare.map(c=>({time:drivingTime(c.at),minutes:c.minutes,travelDelta:c.travelDelta,arrivalDelta:c.arrivalDelta,slack:c.option.slack,forecast:c.forecast}))})),
-      canSearch:!!spec && pass===0,options:observations(options),revision:job.rev};
-    const result=lookup('analyze',params,'分析 Agent','根据实测路线核对约束与候选').value;
-    if(result?.action==='search') {
+      canSearch:!!spec && !spec.fixedArea && pass===0 && (!screening||screening.compared<screening.capacity),
+      evaluation,objective,options:facts.filter((o,n)=>!i.meeting||o.placeIndex===n),
+      routeVariants:i.meeting?facts.filter((o,n)=>o.placeIndex!==n):undefined,revision:job.rev};
+    let result=lookup('analyze',params,'分析 Agent','根据实测路线核对约束与候选').value;
+    const rejected=answer=>{
+      const chosen=options[answer?.index];
+      return answer?.action!=='choose'||!Number.isInteger(answer.index)||!chosen||!validMeeting(chosen)||chosen.dominatedBy!=null||
+        objective&&!objective.indices.includes(answer.index);
+    };
+    let unverified=false;
+    if((i.meeting||objective) && result?.action==='choose' && options.some(validMeeting) && rejected(result)){
+      const validation=objective?'用户本次明确要求最小化 '+objective.goal+'，只能从这些原始 index 中重选：'+objective.indices.join('、'):
+        '请在 options 和 routeVariants 中重选可行且未被全面超过的方案，使用原 index。';
+      result=lookup('analyze',{...params,canSearch:false,validation},'分析 Agent','复核方案是否符合最新偏好和限制').value;
+      unverified=rejected(result);
+    }
+    if(!unverified && result?.action==='search') {
       if(!params.canSearch || spec.target!==result.discovery?.target) ask('候选检索无法继续，请指定一个地点或调整范围。');
       try {spec=discoverySpec(result.discovery);} catch {blocked('Agent 补查条件无效。');}
       continue;
@@ -203,13 +283,37 @@ function decideRoute(job,i,lookup) {
       if(result?.action==='ask') selected(result,options);
       return {status:'partial',message:'在当前搜索范围未找到可用地点，请调整条件。'};
     }
-    const valid=options.filter(o=>!o.unknown && !o.reason);
-    const best=valid.length?selected(result,options):options[0];
+    let valid=options.filter(validMeeting);
+    // The first visible row is a preview only if the Agent failed validation twice.
+    const best=unverified?valid.find(o=>o.dominatedBy==null):valid.length?selected(result,options):options[0];
     if(valid.length && !valid.includes(best)) blocked('Agent 选择了未通过硬条件校验的路线，已停止推荐。');
+    if(best.dominatedBy!=null)blocked('所选会合方案让成员多赶路且没有可核实的收益，请重新规划。');
+    const chosenDetails=details[options.indexOf(best)];
+    if(i.meeting){
+      const visible=options.filter((o,n)=>o.placeIndex===n);
+      for(const o of options){
+        if(o===best || visible[o.placeIndex].dominatedBy!=null && o.dominatedBy==null)visible[o.placeIndex]=o;
+      }
+      if(evaluation){
+        evaluation.plans=options.map((o,n)=>({index:n,placeIndex:o.placeIndex,variant:o.variant,
+          choices:o.reports.map(r=>r.choiceId),minutes:o.reports.map(r=>r.minutes),fairness:o.fairness,
+          issue:o.reason,dominatedBy:o.dominatedBy,chosen:!unverified&&o===best&&valid.length>0}));
+      }
+      options=visible;
+      valid=options.filter(validMeeting);
+      if(valid.length>1){
+        const ranked=valid.toSorted((a,b)=>a.fairness.score-b.fairness.score||a.total-b.total);
+        for(const o of valid){
+          const peer=o===best||unverified?ranked.find(x=>x!==o):best;
+          o.compareWith=options.indexOf(peer);
+        }
+      }
+    }
     const recommendation=options.indexOf(best);
     const active=best.candidate?applyFields(i,{point:{...best.candidate,key:best.candidateKey}}):i;
-    const reason=valid.length?explain(best,result.basis):'';
-    return {options,best,active,recommendation,reason,valid,basis:result?.basis,screening,...details[recommendation]};
+    const reason=valid.length&&!unverified?explain(best,result.basis):'';
+    const basis=objective?(objective.goal==='total'?'totalMinutes':objective.goal):result?.basis;
+    return {options,best,active,recommendation,reason,valid,basis,screening,evaluation,unverified,...chosenDetails};
   }
 }
 
@@ -219,7 +323,7 @@ function unique(rows) {
 function nearby(lookup,location,keywords,radius,role='分析',label='查找附近的'+keywords,business=false) {
   const result=lookup('around',{location,keywords,radius:String(radius),page_size:'12',show_fields:business?'navi,business':'navi'},
     role,label,true);
-  return unique(result.value || []);
+  return business?[...new Map((result.value||[]).map(p=>[placeKey(p),p])).values()]:unique(result.value || []);
 }
 function searchPlaces(job,i,lookup){
   const center=resolve(lookup,i,'origin',i.origin);
@@ -263,10 +367,30 @@ function evaluate(place,reports,i) {
   const longest=Math.max(...costs),latest=Math.max(...arrivals);
   const deadline=times(i).deadline;
   const issues=[];
+  let unknown=false;
   if(i.limit && longest>i.limit) issues.push('超过个人上限 '+(longest-i.limit)+' 分钟');
   if(deadline && latest>deadline) issues.push('预计迟到 '+Math.ceil((latest-deadline)/minute)+' 分钟');
+  const wait=Math.ceil((latest-Math.min(...arrivals))/minute),spread=longest-Math.min(...costs);
+  if(i.meeting){
+    if(i.maxWait!=null && wait>i.maxWait)issues.push('等待超过 '+i.maxWait+' 分钟');
+    if(i.maxSpread!=null && spread>i.maxSpread)issues.push('耗时差超过 '+i.maxSpread+' 分钟');
+    for(const r of reports){
+      const problem=individualIssue(i,r.person,r);
+      if(problem){
+        if(problem.unknown)unknown=true;
+        issues.push(problem.message);
+      }
+    }
+  }
   return {place,reports,longest,latest,total:costs.reduce((a,b)=>a+b,0),slack:deadline?Math.floor((deadline-latest)/minute):null,
-    spread:longest-Math.min(...costs),wait:Math.ceil((latest-Math.min(...arrivals))/minute),reason:issues.join('，')};
+    spread,wait,reason:issues.join('，'),...(unknown?{unknown:true}:{})};
+}
+const atTime=(i,time)=>times({...i,time}).departure;
+function individualIssue(i,p,r){
+  if(p.accessible)return {unknown:true,message:p.name+'的无障碍通行条件待核实'};
+  if(p.earliest && r.legs[0].departure<atTime(i,p.earliest))return {message:p.name+'最早 '+p.earliest+' 才能出发'};
+  if(p.deadline && r.arrival>atTime(i,p.deadline))return {message:p.name+'无法在 '+p.deadline+' 前到达'};
+  return routeIssue(p,r);
 }
 function memberVehicle(i,p) {
   const marked=i.people.filter(person=>person.ev);
@@ -280,17 +404,22 @@ function memberVehicle(i,p) {
 
 // Limit the number of complete comparisons, never the available modes for a particular member.
 // The bound uses the original turn budget so persisted task replays visit the same candidates.
-function meetingCandidates(i,places,spec) {
-  const perPlace=i.people.reduce((sum,p)=>sum+(p.mode?1:modes.length)+
-    (i.deadline && !i.time && !p.time?2:0)+(i.time || p.time?1:0),0);
-  const available=queryBudget-i.people.length-spec.keywords.length-6;
-  return places.slice(0,Math.min(6,Math.max(1,Math.floor(available/perPlace))));
+function meetingCapacity(i,searches) {
+  const perPlace=i.people.reduce((sum,p)=>{
+    const allowed=p.mode?[p.mode]:p.allowedModes||modes;
+    const forecast=(i.time||p.time||p.earliest)&&allowed.includes('car')?1:0;
+    const adjust=!i.time&&!p.time&&(i.deadline||i.departurePolicy==='flexible')?2:0;
+    return sum+allowed.length+forecast+adjust+(p.returnTime?1:0);
+  },i.activity?1:0);
+  const available=queryBudget-i.people.length-searches-6;
+  return Math.min(6,Math.max(1,Math.floor(available/perPlace)));
 }
 
-function memberRoute(i,lookup,person,place) {
+function memberRoute(i,lookup,person,place,proposed) {
   const {deadline,departure}=times(i);
   const explicit=person.time || i.time;
-  let start=person.time ? times({...i,time:person.time}).departure : departure;
+  const earliest=person.earliest?atTime(i,person.earliest):i.referenceTime;
+  let start=proposed ?? (explicit?atTime(i,explicit):Math.max(earliest,departure));
   const vehicle=person.automatic?{...i,ev:false}:memberVehicle(i,person);
   function travel(at,role) {
     const leg=requestRoute(lookup,person.place,place,person.mode,vehicle,at,role);
@@ -300,11 +429,11 @@ function memberRoute(i,lookup,person,place) {
     return {...report,charging:plan.charging};
   }
   let report=travel(start,'拆解');
-  if(!report.unknown && !explicit && deadline) {
+  if(!report.unknown && !explicit && deadline && proposed==null && i.departurePolicy!=='fixed') {
     for(let check=0;check<3;check++) {
-      start=Math.max(i.referenceTime,deadline-report.minutes*minute);
+      start=Math.max(earliest,i.referenceTime,deadline-report.minutes*minute);
       report=travel(start,'分析');
-      if(report.unknown || report.arrival<=deadline || start===i.referenceTime) break;
+      if(report.unknown || report.arrival<=deadline || start===Math.max(earliest,i.referenceTime)) break;
     }
     if(!report.unknown) report.legs[0].suggested=true;
   }
@@ -315,16 +444,16 @@ const localDateTime=at=>new Date(at+8*3600000).toISOString().slice(0,16);
 function modeFacts(report){
   const {legs,minutes,meters,arrival,person}=report;
   return {mode:person.mode,minutes,meters,departure:localDateTime(legs[0].departure),arrival:localDateTime(arrival),
-    forecast:legs.some(l=>l.forecast),reference:legs.some(l=>l.reference),
+    forecast:legs.some(l=>l.forecast),reference:legs.some(l=>l.reference),strategies:legs[0].strategies,
     congestion:[...new Set(legs.flatMap(l=>l.traffic.filter(p=>/拥堵|缓行/.test(p.status)).map(p=>p.status)))],
     ...transportFacts(legs[0]),
     tolls:legs.every(l=>l.tolls!=null)?legs.reduce((sum,l)=>sum+l.tolls,0):undefined};
 }
 
-function memberChoices(i,lookup,person,place,deadline){
-  const routes=(person.mode?[person.mode]:modes).flatMap(mode=>{
+function memberChoices(i,lookup,person,place,deadline,proposed){
+  const routes=(person.mode?[person.mode]:person.allowedModes||modes).flatMap(mode=>{
     const p=person.mode?person:{...person,mode,automatic:true};
-    const report=memberRoute(i,lookup,p,place);
+    const report=memberRoute(i,lookup,p,place,proposed);
     if(report.unknown)return person.mode?[report]:[];
     const [first]=report.legs;
     const alternatives=report.charging?[]:first.alternatives||[];
@@ -332,29 +461,86 @@ function memberChoices(i,lookup,person,place,deadline){
     const options=[report,...alternatives.map(leg=>routeReport(p,[{...leg,suggested:first.suggested}]))];
     return options.map((r,n)=>({...r,choiceId:options.length===1?mode:mode+'-'+(n+1)}));
   });
-  const only=person.transitOnly;
-  const allowed=only?routes.filter(r=>{
-    const rides=r.legs[0]?.segments?.filter(s=>s.kind!=='walk');
-    return rides?.length && rides.every(s=>only==='public'?['metro','bus','ferry','rail'].includes(s.kind):s.kind===only);
-  }):routes;
-  const feasible=allowed.filter(r=>!r.unknown && (!i.limit || r.minutes<=i.limit) && (!deadline || r.arrival<=deadline));
+  const allowed=routes.filter(r=>matchesTransit(person,r.legs[0]));
+  const feasible=allowed.filter(r=>!r.unknown && !individualIssue(i,person,r) && (!i.limit || r.minutes<=i.limit) && (!deadline || r.arrival<=deadline));
   return feasible.length?feasible:allowed;
 }
 const choiceFacts=r=>({id:r.choiceId,...modeFacts(r)});
 const memberBases=new Set(['balance','time','walk','transfers','cost','preference','traffic','effort']);
+function selectedReport(r,p,routes,basis){
+  if(!r)return routeReport(p,[null]);
+  if(r.unknown || p.mode && routes.length===1)return r;
+  return {...r,automatic:!p.mode,compared:routes.filter(x=>!x.unknown).map(choiceFacts),
+    basis:memberBases.has(basis)?basis:undefined};
+}
+
+// A proposed departure is never displayed as verified until we have actually
+// looked up that time. Keep a fixed participant's original departure intact.
+function stagger(i,lookup,place,reports){
+  if(i.departurePolicy!=='flexible'||i.time||i.deadline||reports.some(r=>r.unknown))return reports;
+  const target=Math.max(...reports.map(r=>r.arrival));
+  return reports.map(r=>{
+    const p=r.person;
+    if(p.time || r.arrival===target || r.charging)return r;
+    const at=target-r.minutes*minute;
+    const routes=memberChoices(i,lookup,p,place,null,at).filter(x=>!x.unknown && !individualIssue(i,p,x) && (!i.limit||x.minutes<=i.limit));
+    const exact=routes.find(x=>JSON.stringify(x.legs[0].transfers)===JSON.stringify(r.legs[0].transfers));
+    if(!exact || exact.arrival>target || exact.arrival<=r.arrival)return r;
+    exact.legs[0].suggested=true;
+    return {...selectedReport(exact,p,routes,r.basis),automatic:r.automatic,originalDeparture:r.legs[0].departure};
+  });
+}
+
+function checkReturn(i,lookup,option){
+  if(option.unknown)return;
+  const issues=[];
+  for(const r of option.reports){
+    const p=r.person;
+    if(!p.returnTime)continue;
+    const start=option.onward?.leg.to||option.place;
+    const at=atTime(i,p.returnTime);
+    if(at<(option.onward?.arrival??option.latest+(i.stay||0)*minute)){
+      issues.push(p.name+'的返程早于活动结束');continue;
+    }
+    const leg=requestRoute(lookup,start,p.place,p.mode,i,at,'返程核验');
+    const allowed=leg?[leg,...leg.alternatives||[]].find(l=>{
+      if(!matchesTransit(p,l))return false;
+      return !routeIssue(p,routeReport(p,[l]));
+    }):null;
+    if(!allowed || p.ev){
+      option.unknown=true;
+      issues.push(p.name+' '+p.returnTime+' 的返程待核实');
+    }else{
+      option.returns??=[];
+      option.returns.push({name:p.name,time:p.returnTime,minutes:allowed.minutes,mode:p.mode,
+        transitLabel:allowed.transitLabel,transfers:allowed.transfers,reference:allowed.reference});
+    }
+  }
+  if(issues.length)option.reason=[option.reason,...issues].filter(Boolean).join('，');
+}
+
+function matchesTransit(person,leg){
+  if(!person.transitOnly||leg&&leg.mode!=='bus')return true;
+  const rides=leg?.segments?.filter(s=>s.kind!=='walk');
+  return rides?.length && rides.every(s=>person.transitOnly==='public'?['metro','bus','ferry','rail'].includes(s.kind):s.kind===person.transitOnly);
+}
 function meetingOptions(i,lookup,locations,job) {
   if(!locations.length)return [];
   const {deadline}=times(i);
   const people=i.people.map((p,index)=>({...p,place:resolve(lookup,i,'person'+index,p.origin)}));
   const activity=i.activity && resolve(lookup,i,'activity',i.activity);
-  const rows=locations.map(place=>people.map(person=>memberChoices(i,lookup,person,place,deadline)));
+  const rows=locations.map(place=>people.map(person=>{
+    const routes=memberChoices(i,lookup,person,place,deadline);
+    return routes.filter(r=>r.unknown || !routes.some(other=>!other.unknown && improvesRoute(other,r)));
+  }));
   let choices;
   if(rows.some(row=>row.some((routes,n)=>routes.length>1 || !people[n].mode && routes.length))){
     const candidates=locations.map((place,k)=>({place:place.name,members:people.map((p,n)=>({
       name:p.name,origin:p.origin,fixed:p.mode || undefined,choices:rows[k][n].filter(r=>!r.unknown).map(choiceFacts)
     }))}));
     const params={request:job.text,history:job.history?.slice(-4),now:localDateTime(i.referenceTime),
-      priority:i.priority,limit:i.limit,deadline:deadline?localDateTime(deadline):null,candidates};
+      priority:i.priority,goal:i.meetingGoal,limit:i.limit,departurePolicy:i.departurePolicy,
+      maxWait:i.maxWait,maxSpread:i.maxSpread,deadline:deadline?localDateTime(deadline):null,candidates};
     const answer=lookup('selectModes',params,'分析 Agent','按路程、出发时段和路况比较每位成员的交通方式').value;
     if(answer?.action==='ask' && answer.question)ask(String(answer.question).slice(0,300));
     choices=answer?.picks ?? answer?.modes;
@@ -363,17 +549,9 @@ function meetingOptions(i,lookup,locations,job) {
       blocked('Agent 未返回完整的成员交通方案，请重试。');
     }
   }
-  return locations.map((place,k)=>{
-    const reports=rows[k].map((routes,n)=>{
-      if(!routes.length)return routeReport(people[n],[null]);
-      if(people[n].mode && routes.length===1)return routes[0];
-      const pick=choices[k][n];
-      const chosen=routes.find(r=>r.choiceId===(typeof pick==='string'?pick:pick?.id));
-      if(!chosen)blocked('Agent 选择了未核实的交通路线，请重试。');
-      return {...chosen,automatic:!people[n].mode,compared:routes.map(choiceFacts),
-        basis:memberBases.has(pick?.basis)?pick.basis:undefined};
-    });
-    const option=evaluate(place,reports,i);
+  function build(place,reports,k,variant){
+    const option=evaluate(place,stagger(i,lookup,place,reports),i);
+    option.placeIndex=k;option.variant=variant;
     const missingTransit=people.filter((p,n)=>p.transitOnly && reports[n].unknown);
     if(missingTransit.length)option.reason=missingTransit.map(p=>p.name+'没有查到符合限制的'+
       ({metro:'地铁',bus:'公交车',public:'公共交通'})[p.transitOnly]+'方案').join('，');
@@ -389,8 +567,30 @@ function meetingOptions(i,lookup,locations,job) {
       if(i.booked && !cutoff) return {...option,unknown:true,reason:'到 '+activity.name+' 的步行路程已查到，请补充最晚入场时刻'};
       if(slack!=null && slack<0) option.reason=[option.reason,'到 '+activity.name+' 晚 '+(-slack)+' 分钟'].filter(Boolean).join('，');
     }
+    checkReturn(i,lookup,option);
+    return option;
+  }
+  const variants=[];
+  const primary=locations.map((place,k)=>{
+    const reports=rows[k].map((routes,n)=>{
+      if(!routes.length)return routeReport(people[n],[null]);
+      if(people[n].mode && routes.length===1)return routes[0];
+      const pick=choices[k][n];
+      const chosen=routes.find(r=>r.choiceId===(typeof pick==='string'?pick:pick?.id));
+      if(!chosen)blocked('Agent 选择了未核实的交通路线，请重试。');
+      return selectedReport(chosen,people[n],routes,pick?.basis);
+    });
+    const option=build(place,reports,k,'agent');
+    const lists=rows[k].map(routes=>routes.filter(r=>!r.unknown).toSorted((a,b)=>a.minutes-b.minutes));
+    const fast=feasibleGroup(lists,i);
+    if(fast && fast.some((r,n)=>r.choiceId!==reports[n].choiceId)){
+      const alternative=build(place,fast.map((r,n)=>selectedReport(r,people[n],rows[k][n],'time')),k,'efficient');
+      if(!validMeeting(option) && validMeeting(alternative))return alternative;
+      if(validMeeting(alternative))variants.push(alternative);
+    }
     return option;
   });
+  return [...primary,...variants];
 }
 
 function chargePlan(i,lookup,origin,destination,departure,baseline) {
@@ -470,67 +670,58 @@ function chargePlan(i,lookup,origin,destination,departure,baseline) {
 }
 
 // The input order is authoritative. Arrival plus the stop duration sets the next query's time.
-function orderedOption(i,lookup,departure){
+function journeyFacts(j){
+  if(!j)return;
+  const {features,...rest}=j;
+  return {...rest,walkTypes:features.map(f=>f.type)};
+}
+function orderedOptions(i,lookup,departure){
   const start=resolve(lookup,i,'origin',i.origin);
   const end=resolve(lookup,i,'destination',i.destination);
-  const via=i.waypoints?.length?i.waypoints.map((p,n)=>({key:waypointKey(n),stay:p.stay,place:resolve(lookup,i,waypointKey(n),p.name)})):
+  const via=i.waypoints?.length?i.waypoints.map((p,n)=>({key:waypointKey(n),stay:p.stay,rest:p.rest,place:resolve(lookup,i,waypointKey(n),p.name)})):
     i.via?[{key:'via',stay:i.stay||0,place:resolve(lookup,i,'via',i.via)}]:[];
   const stops=[{key:'origin',place:start},...via,{key:'destination',place:end,stay:0}];
-  const settings={...i,direct:false,ordered:true};
+  const {rows,weather,truncated}=buildJourneys(i,stops,lookup,departure,queryBudget);
   const person={name:'我',place:start,origin:i.origin};
-  const {deadline}=times(i);
-  function runSegment(n,mode,at){
-    const from=stops[n].place,to=stops[n+1];
-    const leg=requestRoute(lookup,from,to.place,mode,settings,at,'逐段算路');
-    if(!leg)return null;
-    return {...leg,order:n+1,toKey:to.key,stay:to.stay};
-  }
-  function facts(leg){
-    return {...modeFacts(routeReport({...person,mode:leg.mode},[leg])),from:leg.from.name,to:leg.to.name,stay:leg.stay};
-  }
-  function choose(plans){
-    const options=plans.map((legs,index)=>({index,mode:legs[0].mode,legs:legs.map(facts),
-      minutes:legs.reduce((sum,l)=>sum+l.minutes+l.stay,0),meters:legs.reduce((sum,l)=>sum+l.meters,0)}));
-    const result=lookup('selectJourney',{options,departure:options[0].legs[0].departure,deadline:deadline?localDateTime(deadline):null,
-      avoid:i.avoid,request:i.request,revision:i.revision},'分析 Agent','比较实际路程、时段和交通方式').value;
-    const pick=selected(result,options);
-    const choice=plans[pick.index];
-    for(const [offset,leg] of choice.entries())leg.compared=options.map(o=>o.legs[offset]);
-    return choice;
-  }
-  const run=uniform=>{
-    const legs=[];
-    let at=departure,stopMinutes=0;
-    for(let n=0;n<stops.length-1;n++){
-      const requested=uniform || i.legModes[n];
-      const available=(requested==='auto'?modes:[requested]).map(mode=>runSegment(n,mode,at)).filter(Boolean);
-      if(!available.length){
-        const missing={index:n,from:stops[n].place,to:stops[n+1].place,mode:requested};
-        return {legs,missing,stopMinutes};
-      }
-      const leg=requested==='auto'?choose(available.map(l=>[l]))[0]:available[0];
-      legs.push(leg);stopMinutes+=leg.stay;
-      at+=(leg.minutes+leg.stay)*minute;
+  const automatic=i.legModes?i.legModes.includes('auto'):i.mode==='auto';
+  const options=rows.map(({legs,missing,reason,unknown,metrics,visited})=>{
+    const incomplete=legs.length!==stops.length-1;
+    const report=routeReport({...person,mode:legs[0]?.mode||i.mode},incomplete?[...legs,null]:legs,
+      legs.reduce((sum,l)=>sum+l.stay,0));
+    const option=evaluate(end,[report],i);
+    if(reason)option.reason=reason;
+    if(unknown)option.unknown=true;
+    const orderedStops=[...visited,...stops.filter(s=>!visited.includes(s))];
+    const journey={...(metrics||journeyMetrics(legs,i.journey)),weather,truncated,automatic,
+      reordered:orderedStops.some((s,n)=>s!==stops[n])};
+    return {...option,ordered:stops.length>2,stops:orderedStops,missing,journey};
+  });
+  if(i.direct&&(automatic||i.journey)&&options.some(o=>!o.reason&&!o.unknown)){
+    const facts=options.map((o,index)=>{
+      const report=o.reports[0];
+      return {index,mode:report.person.mode,minutes:report.minutes,meters:report.meters,journey:journeyFacts(o.journey),
+        legs:report.legs.map(l=>({...modeFacts(routeReport({...person,mode:l.mode},[l])),
+          from:l.from.name,to:l.to.name,stay:l.stay}))};
+    });
+    const {deadline}=times(i);
+    const objective=journeyObjective(options,i.journey);
+    const params={options:facts,departure:localDateTime(departure),objective,
+      deadline:deadline?localDateTime(deadline):null,preferences:i.journey,avoid:i.avoid,request:i.request,revision:i.revision};
+    let result=lookup('selectJourney',params,'分析 Agent','比较整趟用时、连续步行和换乘接续').value;
+    if(objective&&result?.action==='choose'&&!objective.indices.includes(result.index)){
+      result=lookup('selectJourney',{...params,validation:'按最新目标重选，只能使用 objective.indices 中的原始编号'},
+        '分析 Agent','复核最新出行偏好').value;
+      if(!objective.indices.includes(result?.index))blocked('尚未选出符合最新出行偏好的路线，请重试。');
     }
-    return {legs,stopMinutes};
-  };
-  let plan;
-  if(i.mode==='auto' && !i.legModes){
-    const tested=modes.map(run),complete=tested.filter(p=>!p.missing);
-    plan=complete.length?{legs:choose(complete.map(p=>p.legs)),stopMinutes:complete[0].stopMinutes}:
-      {legs:[],stopMinutes:0,missing:{mode:'auto'}};
-  }else plan=run(i.legModes?null:i.mode);
-  const {legs,missing,stopMinutes}=plan;
-  const report=routeReport({...person,mode:legs[0]?.mode||i.mode},missing?[...legs,null]:legs,stopMinutes);
-  if(legs.length===1 && legs[0].compared){report.automatic=true;report.compared=legs[0].compared;}
-  const option=evaluate(end,[report],i);
-  if(missing)option.reason=missing.from?'第 '+(missing.index+1)+' 程 '+missing.from.name+' → '+missing.to.name+' 暂无可用'+
-    (missing.mode==='auto'?'':travelLabels[missing.mode])+'路线':via.length?'没有一种交通方式能走完全程，可切换多程逐段选择。':'起终点之间暂无可用路线，请检查地点或稍后重试。';
-  return {...option,ordered:stops.length>2,stops,missing};
+    const pick=selected(result,options);
+    return [pick,...options.filter(o=>o!==pick)];
+  }
+  return options;
 }
 
 function singleOptions(i,lookup,departure=times(i).departure) {
-  if(i.waypoints?.length || i.legModes || i.mode==='auto')return [orderedOption(i,lookup,departure)];
+  const detailed=i.journey||(!i.via&&!i.roundTrip&&['walk','bus'].includes(i.mode));
+  if(i.waypoints?.length || i.legModes || i.mode==='auto' || detailed&&!i.ev)return orderedOptions(i,lookup,departure);
   const origin=resolve(lookup,i,'origin',i.origin);
   const destination=resolve(lookup,i,'destination',i.destination);
   const person={name:'我',place:origin,origin:i.origin,mode:i.mode};
@@ -598,6 +789,7 @@ function missing(i) {
   if(!i.meeting && !modes.includes(i.mode) && i.mode!=='auto' && !i.legModes) return '你希望使用哪种交通方式？';
   if(!i.meeting && i.waypoints?.length && (i.ev || i.via || target==='via'))return '请先确认途经点顺序，分段行程暂不支持自动补能或额外绕行。';
   if(i.meeting && target==='via') return '请先确认会合点，再调整后续行程。';
+  if(i.journey && (i.meeting||i.ev))return '个人路线偏好暂时不能与会合或自动补能同时核验。请保留一种规划方式，或明确取消个人路线偏好。';
   if(i.roundTrip && !i.via && !i.waypoints?.length && target!=='via') return '往返途中希望在哪一站停留？';
   if((i.via || target==='via') && i.stay==null) return '途经地点计划停留多少分钟？';
   if(!i.destination && target!=='destination') return i.meeting?'请补充会合地点或想找的场所。':'请补充目的地。';
@@ -610,7 +802,7 @@ function missing(i) {
     }
   } else if(!i.origin) return '请补充出发地和目的地，或在出行条件中填写。';
   if(!i.meeting && i.ev && (!i.range || i.reserve==null || i.range<=i.reserve)) return '请填写仪表剩余续航和希望保留的公里数，剩余续航需高于保留值。';
-  if(i.date && !i.time && !(i.meeting && (i.date===chinaDate(i.referenceTime) || i.deadline || i.people.every(p=>p.time)))) return '请补充这一天的出发时刻。';
+  if(i.date && !i.time && !(i.meeting && (i.date===chinaDate(i.referenceTime) || i.deadline && i.departurePolicy!=='fixed' || i.people.every(p=>p.time||p.earliest)))) return '请补充这一天的出发时刻。';
   if(i.meeting && i.activityDeadline && !i.activity) return '请补充会合后要前往的活动地点，以便核对入场时间。';
 }
 
@@ -630,20 +822,21 @@ function addLineColors(lookup,options){
 // Replay a deterministic planning turn from persisted tool observations.
 // Yield at the first missing dependency. The worker owns all network and writes.
 export function planMission(job) {
-  if((!job.direct || job.intent.mode==='auto' || job.intent.legModes?.includes('auto')) && !modelEnabled()) return {status:'blocked',message:'规划 Agent 尚未配置。可手动指定交通方式后重试。'};
+  const needsAgent=!job.direct || job.intent.mode==='auto' || job.intent.legModes?.includes('auto') || !!job.intent.journey;
+  if(needsAgent && !modelEnabled()) return {status:'blocked',message:'规划 Agent 尚未配置。可手动指定交通方式后重试。'};
   const errors=new Set();
   let expires=Infinity;
   function lookup(tool,params,role,label,optional=false) {
     const key=tool+':'+JSON.stringify(params);
     let record=job.evidence[key];
-    const ttl=({car:2,bus:10,ride:15,walk:15,forecast:10,search:30,around:30})[tool] || 1440;
+    const ttl=({car:2,bus:10,ride:15,walk:15,forecast:10,search:30,around:30,weather:30})[tool] || 1440;
     if(tool==='forecast' && (!record || record.at+ttl*minute<=Date.now())) {
       const denial=Object.entries(job.evidence).find(([k,r])=>k.startsWith('forecast:') && r.code==='10012' && r.at+ttl*minute>Date.now());
       if(denial) record=denial[1];
     }
     if(!record || record.at+ttl*minute<=Date.now()) {
       if(tool==='lineColors' && !job.budget)return {value:null};
-      if(tool!=='lineColors' && optional && job.budget<=(job.intent.meeting?2:0)) {
+      if(tool!=='lineColors' && optional && job.budget<=(job.intent.meeting?2:needsAgent?1:0)) {
         const error='本轮查询预算已用完，'+label+' 待核实';
         errors.add(error);
         return {value:null,error};
@@ -657,7 +850,13 @@ export function planMission(job) {
   try {
     infer(job,lookup);
     const intent={...job.intent,direct:job.direct,referenceTime:job.revisionAt ?? job.created};
-    if(intent.mode==='auto' || intent.legModes?.includes('auto')){
+    if(intent.meeting){
+      const weight=Number(process.env.ROUTECARE_MEETING_WEIGHT??1);
+      if(!Number.isFinite(weight)||weight<0)blocked('请检查会合权重 ROUTECARE_MEETING_WEIGHT。');
+      intent.weight=weight;
+      intent.meetingGoal??='balanced';
+    }
+    if(intent.mode==='auto' || intent.legModes?.includes('auto') || intent.journey){
       intent.request=job.history?.findLast(m=>m.role==='user')?.text || job.text;
       intent.revision=job.rev;
     }
@@ -669,20 +868,23 @@ export function planMission(job) {
     const {options,best,active:i,recommendation,valid,reason}=decision;
     const {report,compare}=decision;
     addLineColors(lookup,options.concat(compare.map(c=>c.option)));
-    const draft={options,recommendation,verified:!!valid.length&&!job.direct,...report,compare,expires:Number.isFinite(expires)?expires:Date.now()+2*minute,errors:[...errors]};
+    const draft={options,recommendation,verified:!!valid.length&&!job.direct&&!decision.unverified,...report,compare,expires:Number.isFinite(expires)?expires:Date.now()+2*minute,errors:[...errors]};
     if(i.meeting){
       draft.screening=decision.screening;
-      if(valid.length)draft.basis=decision.basis;
+      draft.evaluation=decision.evaluation;
+      if(draft.verified)draft.basis=decision.basis;
     }
     // Ordinals keep their original meaning across route revisions, until the next place search.
-    job.context={places:job.context?.places,options:observations(options),selected:valid.length?recommendation:null,
+    job.context={places:job.context?.places,options:observations(options),selected:valid.length&&!decision.unverified?recommendation:null,
       facilities:report.facilities.map(({name,address,tag})=>({name,address,tag}))};
+    if(decision.unverified)return {status:'partial',message:'Agent 复核后仍未选出合规方案。以下只展示已查路线，请调整偏好或重试。',draft};
     const status=valid.length ? 'ready' : options.some(o=>o.unknown) ? 'partial' : 'conflict';
     let message=best.charging?.issue || best.reason || '已核算各段路程和到达时间';
     if(i.meeting && valid.length) {
       message='推荐 '+best.place.name+'，最长 '+best.longest+' 分钟，耗时差 '+best.spread+' 分钟';
       if(valid.length>1) {
-        const other=valid.find(o=>o!==best),delta=best.total-other.total;
+        const other=options[best.compareWith],delta=best.total-other.total;
+        message+='，与各自最快的可行路线相比，个人额外用时最多 '+best.fairness.maxExtra+' 分钟';
         const saving=best.reports.map((r,n)=>({name:r.person.name,minutes:other.reports[n].minutes-r.minutes})).sort((a,b)=>b.minutes-a.minutes)[0];
         message+='。相比 '+other.place.name+'，'+(saving.minutes>0?saving.name+' 少走 '+saving.minutes+' 分钟，':'')+
           (delta?'全组合计'+(delta>0?'多花 ':'节省 ')+Math.abs(delta)+' 分钟':'全组合计耗时相同')+'。';

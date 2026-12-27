@@ -46,15 +46,17 @@ function road(s,minutes,km) {
   return {minutes,meters:km*1000,paths:[[origin,destination]],traffic:[]};
 }
 
-test('有序多程只让 Agent 选择未指定的路段，计入经停后再查下一程，采纳保留逐程方式',()=>{
+test('有序多程按整趟方案比选，锁定手动段，计入经停并核算每种接续',()=>{
   const job=makeJob({origin:station.name,destination:theatre.name,mode:'walk',time:'17:00',
     waypoints:[{name:garden.name,stay:15},{name:metro.name,stay:5}],legModes:['walk','auto','bus']});
   job.direct=true;
   const result=replay(job,s=>{
     if(s.tool==='selectJourney'){
-      assert.equal(s.params.options.length,4);
-      assert.ok(s.params.options.every(o=>o.legs.length===1 && o.legs[0].departure==='2026-06-10T17:25'));
-      return {action:'choose',index:s.params.options.findIndex(o=>o.mode==='ride')};
+      const options=s.params.options;
+      assert.deepEqual(options.map(o=>o.legs[1].mode),['walk','ride','bus'],'步行抵达的途中站没有可接续的私家车');
+      assert.ok(options.every(o=>o.legs.length===3 && o.legs[0].mode==='walk' && o.legs[2].mode==='bus' &&
+        o.legs[1].departure==='2026-06-10T17:25'));
+      return {action:'choose',index:options.findIndex(o=>o.legs[1].mode==='ride')};
     }
     if(s.tool==='forecast')return null;
     return road(s,s.tool==='ride'?12:10,3);
@@ -64,7 +66,7 @@ test('有序多程只让 Agent 选择未指定的路段，计入经停后再查�
   assert.deepEqual(legs.map(l=>[l.order,l.mode,l.to.name,l.stay,(l.departure-start)/minute]),[
     [1,'walk',garden.name,15,0],[2,'ride',metro.name,5,25],[3,'bus',theatre.name,0,42]]);
   assert.equal(result.calls.filter(s=>s.tool==='selectJourney').length,1);
-  assert.equal(result.calls.find(s=>s.tool==='bus' && s.params.destination===theatre.location).params.time,'17-42');
+  assert.deepEqual(result.calls.filter(s=>s.tool==='bus' && s.params.destination===theatre.location).map(s=>s.params.time),['17-40','17-42']);
   assert.equal(option.longest,52);
   assert.equal(option.latest,start+52*minute);
   const pins=routePins(option,{},()=>[100,100]);

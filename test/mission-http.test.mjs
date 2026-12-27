@@ -32,10 +32,16 @@ test('分时驾车从 SQLite 续跑，晚到的预测无法覆盖最新出发时
   const date=chinaDate(Date.now()+86400000);
   const at=time=>Date.parse(date+'T'+time+':00+08:00');
   const counts=new Map(),held=[];
+  const winterRequest='明天16:12从苏州站到苏州中心商场，只坐公共交通。怕冷，连续步行最多15分钟，尽量缩短，看看天气。';
+  const winterStrategies=new Set();
   let hold='17:30',deny=false;
   const provider=http.createServer((req,res)=>{
     const u=new URL(req.url,'http://fixture'),q=u.searchParams;
     if(u.pathname==='/model') return modelReply(req,res,params=>{
+      if(params.text===winterRequest&&!params.options)return {action:'plan',workflow:'route',fields:{
+        origin:originPoi.name,destination:endPoi.name,mode:'bus',date,time:'16:12',
+        journey:{cold:true,weather:true,transit:'public',goal:'shortWalks',maxWalkMinutes:15}}};
+      if(params.objective?.indices)return {action:'choose',index:params.objective.indices[0]};
       if(params.options) return {action:'choose',index:0};
       if(params.text==='看看附近的展馆')return {action:'plan',workflow:'nearby',fields:{origin:'@device',nearby:{keywords:['展馆'],radius:3200}}};
       if(params.text==='骑行去第二家')return {action:'plan',workflow:'route',fields:{mode:'ride',destination:'@result2'}};
@@ -56,6 +62,21 @@ test('分时驾车从 SQLite 续跑，晚到的预测无法覆盖最新出发时
     const key=time || q.get('keywords') || tool;
     counts.set(key,(counts.get(key)||0)+1);
     if(tool==='text') return send({status:'1',pois:[...groupOrigins,endPoi].filter(p=>p.name===q.get('keywords'))});
+    if(tool==='weatherInfo')return send({status:'1',forecasts:[{city:'苏州',adcode:originPoi.adcode,
+      casts:[{date,dayweather:'晴',nightweather:'雪',daytemp:'4',nighttemp:'-5'}]}]});
+    if(tool==='integrated'&&q.get('time')==='16-12'){
+      const strategy=q.get('strategy');
+      winterStrategies.add(strategy);
+      const station={name:'换乘站',location:'120.610,31.327'};
+      const route=(duration,meters,seconds)=>({duration,distance:8000,walking_distance:meters,segments:[
+        {walking:{distance:meters,duration:seconds,steps:[{polyline:originPoi.location+';'+station.location}]}},
+        {bus:{buslines:[{name:'轨道交通1号线',type:'地铁线路',duration:duration-seconds,distance:8000-meters,
+          polyline:station.location+';'+endPoi.navi.entr_location,departure_stop:station,arrival_stop:endPoi}]}}
+      ]});
+      const transits=strategy==='3'?[route(39*60,362,340)]:[route(26*60,1134,800)];
+      if(strategy==='8')transits.push(route(21*60,1260,901),route(18*60,900,0));
+      return send({status:'1',route:{transits}});
+    }
     if(tool==='integrated') return send({status:'1',route:{transits:[{duration:1800,distance:8000,segments:[]}]}});
     if(tool==='bicycling' || tool==='around') {
       const respond=()=>send(tool==='around'?{status:'1',pois:[]}:
@@ -303,6 +324,39 @@ test('分时驾车从 SQLite 续跑，晚到的预测无法覆盖最新出发时
       await page.locator('[data-route=undo]').click();
       await page.locator('.rc-totals').waitFor();
       assert.equal(await current(),'路线');
+      assert.deepEqual(errors,[]);
+    }finally{await browser.close();}
+  });
+  await t.test('TEST-E2E-001 从对话规划冬季路线，改为最快仍排除超限一秒的方案',
+    {skip:executable?false:'本机缺少浏览器'},async()=>{
+    const browser=await chromium.launch({executablePath:executable,headless:true});
+    try{
+      const page=await browser.newPage({viewport:{width:390,height:844}});
+      page.setDefaultTimeout(14000);
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort());
+      await page.goto(url);
+      const input=page.getByLabel('出行需求');
+      await input.fill(winterRequest);
+      await input.press('Enter');
+      const stats=page.locator('.journey-stats');
+      await stats.waitFor();
+      assert.match(await stats.innerText(),/步行 362 米.*5 分 40 秒/);
+      assert.match(await stats.innerText(),/少走 772 米，多用 13 分钟/);
+      assert.ok(winterStrategies.has('3'));
+      await stats.locator('summary').click();
+      assert.match(await stats.innerText(),/夜间 雪 -5℃/);
+      for(const width of [320,946,390]){
+        await page.setViewportSize({width,height:844});
+        await page.waitForFunction(w=>document.documentElement.clientWidth===w,width);
+        assert.ok(await stats.evaluate(el=>el.clientWidth>0&&el.scrollWidth<=el.clientWidth),'路线摘要溢出 '+width);
+      }
+      await stats.getByRole('button',{name:'更快到达',exact:true}).click();
+      await page.locator('.rc-tabs .selected').filter({hasText:'26 分'}).waitFor();
+      assert.ok(winterStrategies.has('8'));
+      assert.match(await stats.innerText(),/步行 1134 米/);
+      assert.equal(await page.locator('.rc-tabs button').count(),2);
+      assert.doesNotMatch(await page.locator('.rc-tabs').innerText(),/(18|21) 分/);
       assert.deepEqual(errors,[]);
     }finally{await browser.close();}
   });

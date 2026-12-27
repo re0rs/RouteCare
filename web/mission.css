@@ -38,6 +38,14 @@
 .traffic-chip::before{content:"";width:9px;height:9px;border-radius:50%;background:#d83a32;flex:none}
 .rc-summary{display:flex;flex-direction:column}
 .auto-choice{color:var(--action);margin:6px 0}
+.journey-stats{font-size:15px;line-height:1.55;margin:0 0 6px;overflow-wrap:anywhere}
+.journey-stats strong{font-weight:600}
+.journey-info summary{cursor:pointer;color:var(--pressed);padding-block:8px;font-size:14px}
+.journey-info p,.journey-trade,.journey-note{font-size:14px;margin:4px 0;color:var(--secondary)}
+.journey-trade button{display:inline;font:inherit;padding:0 4px;min-height:0;color:var(--pressed);background:none}
+.journey-features,.journey-goals{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.journey-features button,.journey-features span,.journey-goals button{background:var(--subtle);font-size:14px;padding:6px 10px;min-height:36px;border-radius:10px;white-space:normal;max-width:100%}
+.journey-goals button[aria-pressed=true]{color:var(--pressed);background:var(--selected);font-weight:600}
 .route-order{margin:4px 0 12px;border-top:1px solid var(--line)}
 .task-output:has(.route-order) .rc-status{padding:0}
 .task-output:has(.route-order) .rc-totals{margin:4px 0}
@@ -76,6 +84,14 @@
 .meeting-reason th:first-child{text-align:left}
 .meeting-reason thead th{white-space:nowrap}
 .meeting-reason .best>*{color:var(--pressed);font-weight:600}
+.rc-summary .meeting-trade{margin:8px 0 0;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+.meeting-trade button,.meeting-reason th button{display:inline;min-height:0;padding:0;background:none;color:var(--pressed);font:inherit;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.meeting-trade button{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line)}
+.meeting-reason th button{color:inherit}
+.meeting-reason td{overflow-wrap:anywhere}
+.meeting-goals{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.meeting-goals button{border-radius:10px;background:var(--subtle);color:var(--secondary);padding:7px 10px;font-size:14px;min-height:36px}
+.meeting-goals button[aria-pressed=true]{color:var(--pressed);background:var(--selected);font-weight:600}
 .member-reason{color:var(--pressed)}
 .rc-sheet{order:2;border-top:1px solid var(--line)}
 .rc-member{display:flex;gap:10px;justify-content:flex-start;text-align:left;min-height:60px;width:100%;padding:10px;border-radius:12px;background:var(--subtle);margin:4px 0}

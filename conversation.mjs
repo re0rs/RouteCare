@@ -71,7 +71,9 @@ function withManual(next,manual,fields){
 }
 
 export function interpretTurn(job,prior,result){
-  const {workflow=prior.workflow}=result;
+  // Some providers append a display label to a valid enum. Only the leading
+  // token is a workflow identifier. Never infer a workflow from a place name.
+  const workflow=typeof result.workflow==='string'?result.workflow.trim().split(/\s+/,1)[0]:result.workflow??prior.workflow;
   if(workflow!==undefined && !workflows.has(workflow))throw Error('未知任务');
   const {point,points,locations,nearby,...fields}=result.fields||{};
   const search=isSearch(workflow);
@@ -90,6 +92,14 @@ export function interpretTurn(job,prior,result){
   }
   if(workflow){
     base.workflow=workflow;
+    if(workflow==='route'||workflow==='multi'){
+      for(const key of ['goal','transit','maxWalkMinutes','maxWalkMeters','maxTransfers','extraMinutes',
+        'majorRoads','weather','cold','safety','avoidWalkTypes','allowedModes','requireSafety','requireAvoid','privateCar','returnCar','optimizeOrder']){
+        if(!Object.hasOwn(fields,key))continue;
+        fields.journey={[key]:fields[key],...fields.journey};
+        delete fields[key];
+      }
+    }
     if(workflow==='meeting')fields.meeting=true;
     if(workflow==='ev')fields.ev=true;
     if(workflow==='route'||workflow==='multi')base.ev=false;

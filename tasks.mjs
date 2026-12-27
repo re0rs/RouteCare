@@ -179,12 +179,12 @@ export function openTasks(filename) {
     if (job.changes.includes(f.requestId)) return send(view(job));
     if (job.rev!==f.rev) throw failure('方案已更新，请查看最新版本。',409);
     if (job.status==='cancelled') throw failure('本次规划已取消。',409);
-    const chosen=job.direct && Number.isInteger(f.routeChoice) && job.draft?.options[f.routeChoice]
+    const chosen=(job.direct||job.draft?.options[f.routeChoice]?.journey) && Number.isInteger(f.routeChoice) && job.draft?.options[f.routeChoice]
       ? f.routeChoice : job.draft?.recommendation;
     const prev=job.draft?.options[chosen];
     if(prev) {
       job.preview={rev:job.rev,option:prev};
-      if(job.direct && job.context) job.context.selected=chosen;
+      if((job.direct||prev.journey) && job.context) job.context.selected=chosen;
     }
     let due = Date.now();
     if (['revise','undo','refresh'].includes(action)) {
@@ -213,7 +213,7 @@ export function openTasks(filename) {
         }
       } else {
         for(const [key,e] of Object.entries(job.evidence)) {
-          if(/^(car|forecast|bus|around):/.test(key) || e.error) delete job.evidence[key];
+          if(/^(car|forecast|bus|around|weather):/.test(key) || e.error) delete job.evidence[key];
         }
       }
       if(prev) job.previous={name:prev.place.name,latest:prev.latest,total:prev.total};

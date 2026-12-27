@@ -4,6 +4,7 @@ import {legColors,travelLabels} from './itinerary.js';
 import {showPlaces} from './place-results.js';
 import {journeyName,meetingReason,memberReason,modeComparison,segmentInfo,transitDetail} from './journey-view.js';
 import {lineName,segmentColor} from './transit.js';
+import {featureTitle,journeySummary,journeyTab} from './journey-summary.js';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clock=ms=>new Date(ms+8*3600000).toISOString().slice(11,16);
@@ -154,6 +155,8 @@ function itinerary(option){
 }
 function explanation(detail,option,job) {
   const i=job.intent;
+  if(detail.feature)return '<strong>'+esc(detail.place.name)+'</strong><p>第 '+detail.feature.leg+' 程 · '+
+    esc(detail.feature.road||detail.leg.from.name+' → '+detail.leg.to.name)+'</p><p>高德步行导航记录的道路类型，现场通行情况待确认。</p>';
   if(detail.type==='member') {
     const r=option.reports[detail.index];
     return '<strong>'+esc(r.person.name)+' · '+esc(r.person.origin)+'</strong>'+
@@ -274,7 +277,7 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
     }
     map?.destroy();
     const o=current(),recommended=!late && choice===draft.recommendation;
-    if(job.direct && !late)root.dataset.choice=String(choice);
+    if((job.direct||o.journey) && !late)root.dataset.choice=String(choice);
     else delete root.dataset.choice;
     const reports=o.reports,legs=reports.flatMap(r=>r.legs),car=legs.some(l=>l.mode==='car');
     const alerts=recommended && !expired?draft.alerts:!recommended?legs.map(l=>l.forecastError).filter(Boolean):[];
@@ -284,7 +287,7 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
     const timing=legs.some(l=>l.forecast)?'含高德预测':legs.some(l=>l.reference)?'按当前耗时试排':legs.some(l=>l.scheduled)?'按时段查询':'当前路线';
     const time=legs.length?clock(legs[0].departure):i.time || '12:00';
     board.innerHTML='<div class="rc-tabs">'+(draft.options.length>1?draft.options.map((x,n)=>action('candidate-'+n,
-        (job.direct?'方案 '+(n+1):(draft.verified && n===draft.recommendation?'推荐 · ':'')+short((x.candidate||x.place).name,i.meeting?22:12))+' · '+(x.longest?x.longest+' 分':'待核实'),choice===n?'selected':'')).join(''):'')+
+        journeyTab(draft,n)||(job.direct?'方案 '+(n+1):(draft.verified && n===draft.recommendation?'推荐 · ':'')+short((x.candidate||x.place).name,i.meeting?22:12))+' · '+(x.longest?x.longest+' 分':'待核实'),choice===n?'selected':'')).join(''):'')+
       (draft.compare[0]?.option?[action('base','原出发时刻',late?'':'selected'),action('late','对比时刻 · '+clock(draft.compare[0].at),late?'selected':'')].join(''):'')+'</div>'+
       '<div class="rc-grid"><div class="rc-visual"><div class="rc-detail" hidden></div>'+
       '<div class="rc-legend">'+badge(expired?'数据已过期':(legs.length?new Date(legs[0].departure+8*3600000).toISOString().slice(0,10)+' · ':'')+timing)+(car?['畅通','缓行','拥堵','严重拥堵','未知'].map((s,n)=>'<span><b class="rc-c'+n+'"></b>'+s+'</span>').join(''):'')+
@@ -297,7 +300,8 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
       (o.unknown?'':'<div class="rc-totals"><div><strong>'+clock(o.latest)+'</strong><small>'+(i.meeting?'最晚抵达':'预计到达')+'</small></div>'+
         '<div><b>'+o.longest+'</b> 分钟<small>'+(i.meeting?'最长用时':'总用时')+'</small></div>'+
         '<div>'+(i.meeting?'<b>'+o.wait+'</b> 分钟<small>等待时间</small>':'<b>'+(reports[0].meters/1000).toFixed(1)+'</b> 公里<small>总距离</small>')+'</div></div>')+
-      (o.ordered?itinerary(o):!i.meeting && i.mode==='auto' && legs.length?'<strong class="auto-choice">智能推荐 · '+esc(journeyName(legs[0]))+'</strong>':'')+
+      journeySummary(draft,o,i,expired)+
+      (o.ordered?itinerary(o):!i.meeting && i.mode==='auto' && legs.length?'<strong class="auto-choice">'+(recommended?'智能推荐':'当前方案')+' · '+esc(journeyName(legs[0]))+'</strong>':'')+
       (job.direct && !o.ordered?action('edit-route','编辑路线 · 添加途经点','quiet'):'')+
       (!i.meeting && !o.ordered?legs.map(transitDetail).join(''):'')+
       '<details class="rc-sheet" open><summary>方案详情</summary>'+(o.ordered?'':reports.map((r,index)=>memberRow(r,index,index===focus)+chargeCard(r.charging)).join(''))+
@@ -305,20 +309,26 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
       (o.slack>=0 && o.slack!=null?'<p>距到达时限还有 '+o.slack+' 分钟</p>':'')+
       (o.onward?'<p>会合后停留 '+o.onward.stay+' 分钟，再步行 '+o.onward.leg.minutes+' 分钟，'+clock(o.onward.arrival)+' 到 '+esc(o.onward.leg.to.name)+
         (o.onward.slack>=0 && o.onward.slack!=null?'，距入场时限还有 '+o.onward.slack+' 分钟':'')+'</p>':'')+
-      (o.reason?'<p class="notice">'+esc(o.reason)+'</p>':'')+comparison(job,o,recommended)+chargeCard(o.charging)+
+      (o.reason&&!i.meeting?'<p class="notice">'+esc(o.reason)+'</p>':'')+comparison(job,o,recommended)+chargeCard(o.charging)+
       notes.map(t=>'<p class="rc-hint">'+esc(t)+'</p>').join('')+
       (legs.length?'<small>高德 · '+clock(Math.min(...legs.map(l=>l.at)))+' 起查询</small>':'')+'</details>'+
-      '<div class="shareactions">'+(running?'':expired?action('refresh','更新路线','primary'):late?(!o.reason?action('use-time','按此时刻重算','primary'):''):!recommended && !job.direct?action('use','使用这个地点','primary'):job.status==='ready' && !o.unknown && !o.reason?action('adopt','采用这份方案','primary'):'')+'</div></div></div>';
+      '<div class="shareactions">'+(running?'':expired?action('refresh','更新路线','primary'):late?(!o.reason?action('use-time','按此时刻重算','primary'):''):!recommended && !job.direct && !o.journey && !o.unknown && !o.reason?action('use','使用这个地点','primary'):job.status==='ready' && !o.unknown && !o.reason?action('adopt','采用这份方案','primary'):'')+'</div></div></div>';
     if(job.direct && !o.ordered){
       const switcher=document.createElement('div');
       switcher.className='mode-switch';
       switcher.innerHTML=Object.entries(travelLabels).map(([mode,label])=>action('direct-'+mode,mode==='auto'?'智能':label,mode===i.mode?'selected':'')).join('');
       board.prepend(switcher);
     }
-    const alternatives=i.meeting?[]:draft.options.map((option,index)=>({option,index})).filter(row=>row.index!==choice);
-    if(job.direct || i.workflow && o.ordered) {
+    const alternatives=i.meeting?[]:draft.options.map((option,index)=>({option,index})).filter(row=>row.index!==choice&&!row.option.reason);
+    if(o.journey){
+      const tabs=board.querySelector('.rc-tabs'),tab=tabs.querySelector('[data-route="candidate-'+draft.recommendation+'"]');
+      if(tab)tabs.prepend(tab);
+      const currentTab=tabs.querySelector('.selected');
+      if(currentTab)tabs.scrollLeft=currentTab.getBoundingClientRect().left-tabs.getBoundingClientRect().left;
+    }
+    if(job.direct || i.workflow && (o.ordered||o.journey&&!o.candidate)) {
       const status=root.querySelector('.rc-status');
-      status.querySelector('h3').textContent=o.unknown?o.reason||job.message:reports[0].person.place.name+' → '+o.place.name;
+      status.querySelector('h3').textContent=o.reason|| (o.unknown?job.message:reports[0].person.place.name+' → '+o.place.name);
       if(!running && status.querySelector('button'))status.querySelector('button').textContent='刷新';
       board.querySelector('.rc-summary h2').hidden=true;
       board.querySelector('.rc-meta').hidden=true;
@@ -352,7 +362,7 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
       members.className='meeting-members';
       members.append(...board.querySelectorAll('.rc-sheet > .rc-member'));
       board.querySelector('.rc-meta').after(members);
-      members.insertAdjacentHTML('beforebegin',meetingReason(draft,o));
+      members.insertAdjacentHTML('beforebegin',meetingReason(draft,o,i));
       if(job.status==='ready' && legs.length){
         const date=new Date(legs[0].departure+8*3600000).toISOString().slice(5,10).replace('-','月')+'日';
         root.querySelector('.rc-status h3').textContent=i.people.length+' 人 · '+date+' · '+(expired?'数据已过期':timing);
@@ -382,6 +392,21 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
     const btn=e.target.closest('[data-route]');
     if(!btn) return;
     const a=btn.dataset.route,idx=Number(a.split('-')[1]);
+    if(a.startsWith('journey-')){
+      const goal=a.slice(8);
+      if(goal!==(i.journey?.goal||'balanced'))return revise({fields:{journey:{goal}}});
+      return;
+    }
+    if(a.startsWith('facility-')){
+      const feature=current().journey.features[idx],leg=current().reports[0].legs[feature.leg-1];
+      return pick({type:'road',index:0,leg,place:{location:feature.location,name:featureTitle(feature.type)},feature},true);
+    }
+    if(a.startsWith('goal-')){
+      const meetingGoal=a.slice(5);
+      if(meetingGoal!==(i.meetingGoal||'balanced'))return revise({fields:{meetingGoal}});
+      return;
+    }
+    if(a==='stagger')return revise({fields:{departurePolicy:i.departurePolicy==='flexible'?'fixed':'flexible'}});
     if(a==='adopt')return revise({index:choice},a);
     if(a==='edit-route')return revise({index:choice},a);
     if(a.startsWith('segment-'))return pick({type:'road',index:0,leg:current().reports[0].legs[idx]},true);
@@ -402,7 +427,7 @@ export function renderMission(root,job,revise,{present,reference,browse,reveal,g
       const leg=current().reports[member].legs[l];
       pick({type:'road',index:Number(member),leg,part:leg.traffic[p]},true);
     }
-    else if(a.startsWith('candidate-')) {choice=idx;focus=null;filter='全部';display();}
+    else if(a.startsWith('candidate-')) {choice=idx;focus=null;filter='全部';display();if(i.meeting||current().journey)reveal();}
     else if(a==='late' || a==='base') {late=a==='late';focus=null;filter='全部';display();}
     else if(a==='use-time') {
       const at=new Date(draft.compare[0].at+8*3600000).toISOString();

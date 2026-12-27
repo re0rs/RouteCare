@@ -1,7 +1,8 @@
 const services = {
   reverse:'../v3/geocode/regeo', search: 'place/text', around: 'place/around', place:'place/detail', walk: 'direction/walking',
   car: 'direction/driving', ride: 'direction/bicycling', bus:'direction/transit/integrated',
-  forecast:'../v4/etd/driving', staticmap:'../v3/staticmap',lineColors:'../v3/bus/lineid'
+  forecast:'../v4/etd/driving', staticmap:'../v3/staticmap',lineColors:'../v3/bus/lineid',
+  weather:'../v3/weather/weatherInfo'
 };
 
 export class MapError extends Error {
