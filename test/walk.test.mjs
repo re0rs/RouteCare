@@ -10,21 +10,14 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
-import {exampleResponse} from '../amap.mjs';
-import {interpret} from '../walk-plan.mjs';
+import {exampleResponse,modelReply,testModel} from './fixtures.js';
 import {chromium} from 'playwright-core';
 
 const project=fileURLToPath(new URL('../',import.meta.url));
 const text='周六下午两点从苏州站出发，五点前回来，步行逛一条老街，你来选。';
-test('中文委托、相对调整与硬性返站时间',()=>{
-  const i=interpret(text);
-  assert.deepEqual([i.station,i.start,i.end,i.stay],['苏州站',840,1020,60]);
-  assert.equal(interpret('多逛半小时',i).stay,90);
-  assert.equal(interpret('16:00 前回站',i).end,960);
-  assert.equal(interpret('提前一小时返站',i).end,960);
-  assert.throws(()=>interpret('改成骑行',i));
-});
-
+const base={origin:'苏州站',mode:'walk',roundTrip:true,stay:60,time:'14:00',deadline:'17:00',
+  discovery:{target:'via',keywords:['历史街区'],anchor:'origin',radius:4000}};
+const clock=ms=>new Date(ms+8*3600000).toISOString().slice(11,16);
 async function until(check, label) {
   const deadline=Date.now()+15000;
   do { const value=await check();if(value) return value;await delay(60); } while(Date.now()<deadline);
@@ -37,12 +30,19 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
   let hold=true, rateLimit=0;
   const provider=http.createServer((req,res)=>{
     const url=new URL(req.url,'http://fixture'), p=Object.fromEntries(url.searchParams);
+    if(url.pathname==='/model') return modelReply(req,res,params=>{
+      if(params.options) return {action:'choose',index:0};
+      if(params.text==='步行去老街拍照') return {action:'ask',fields:{mode:'walk'},question:'需要从哪里出发？'};
+      const changes={'多逛半小时':{stay:90},'少逛半小时':{stay:60},'16:00 前回站':{deadline:'16:00'}};
+      return {action:'plan',fields:changes[params.text] || base};
+    });
     assert.equal(p.key,'fixture-key');
+    if(url.pathname==='/v3/staticmap')return res.end(JSON.stringify({status:'0',infocode:'10012'}));
     const tool={'/v5/place/text':'search','/v5/place/around':'around','/v5/direction/walking':'walk'}[url.pathname];
-    assert.ok(tool);
+    assert.ok(tool,'未模拟的高德接口 '+url.pathname);
     const key=tool==='walk'?p.origin+'>'+p.destination:tool;
     counts.set(key,(counts.get(key)||0)+1);
-    if(tool==='search'){assert.equal(p.region,'320500');assert.equal(p.keywords,'苏州站');}
+    if(tool==='search'){assert.equal(p.region,undefined);assert.equal(p.keywords,'苏州站');}
     if(tool==='walk') {
       assert.equal(p.show_fields,'cost,polyline');
       assert.ok(p.origin_id && p.destination_id);
@@ -56,7 +56,8 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
   let child, origin, cookie='';
   async function start(){
     child=spawn(process.execPath,['server.mjs'],{cwd:project,windowsHide:true,
-      env:{...process.env,PORT:'0',HOST:'127.0.0.1',NODE_ENV:'test',AMAP_WEB_KEY:'fixture-key',AMAP_TEST_URL:'http://127.0.0.1:'+provider.address().port+'/v5/',ROUTECARE_DB:path.join(folder,'tasks.sqlite')},
+      env:{...process.env,PORT:'0',HOST:'127.0.0.1',NODE_ENV:'test',...testModel(provider),AMAP_JS_KEY:'',AMAP_JS_SECURITY_CODE:'',
+        AMAP_WEB_KEY:'fixture-key',AMAP_TEST_URL:'http://127.0.0.1:'+provider.address().port+'/v5/',ROUTECARE_DB:path.join(folder,'tasks.sqlite')},
       stdio:['ignore','pipe','pipe']});
     let output='';
     child.stdout.on('data',d=>{output+=d;});
@@ -79,24 +80,24 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
   const job=await api('',submit);
   assert.equal((await api('',submit)).id,job.id);
   await until(()=>callbacks.length,'第一次回程请求');
-  assert.equal((await api('/'+job.id)).completed,3);
+  assert.equal((await api('/'+job.id)).completed,4);
   await stop();
   hold=false;callbacks.splice(0).forEach(f=>f());
   await start();
   const ready=await waitStatus(job.id,'ready');
   const original=structuredClone(ready.draft);
   assert.deepEqual([...counts.values()],[1,1,1,2,1,1]);
-  assert.equal(ready.draft.best.arrival,975);assert.equal(ready.draft.best.slack,45);
+  assert.equal(clock(ready.draft.options[0].latest),'16:15');assert.equal(ready.draft.options[0].slack,45);
   t.diagnostic('硬中断后累计调用 '+JSON.stringify(Object.fromEntries(counts))+'；原草案 16:15 返站');
   const before=[...counts];
   const change={text:'多逛半小时',rev:1,requestId:randomUUID()};
   await api('/'+job.id+'/revise',change);await api('/'+job.id+'/revise',change);
   const revised=await waitStatus(job.id,'ready');
-  assert.equal(revised.rev,2);assert.equal(revised.draft.best.arrival,1005);assert.equal(revised.draft.best.slack,15);
+  assert.equal(revised.rev,2);assert.equal(clock(revised.draft.options[0].latest),'16:45');assert.equal(revised.draft.options[0].slack,15);
   assert.deepEqual([...counts],before);
   const clean=await api('',{text,requestId:randomUUID()});
   const baseline=await waitStatus(clean.id,'ready');
-  for(const k of ['arrival','slack']) assert.equal(baseline.draft.best[k],original.best[k]);
+  for(const k of ['latest','slack']) assert.equal(baseline.draft.options[0][k],original.options[0][k]);
   const isolated=await fetch(origin+'/api/tasks/'+job.id);assert.equal(isolated.status,404);
   const q=await api('',{text:'步行去老街拍照',requestId:randomUUID()});
   await waitStatus(q.id,'question');await stop();await start();
@@ -107,7 +108,7 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
   const stale=await api('',{text,requestId:randomUUID()});await until(()=>callbacks.length,'待修订回程');
   await api('/'+stale.id+'/revise',{text:'16:00 前回站',rev:1,requestId:randomUUID()});
   hold=false;callbacks.splice(0).forEach(f=>f());
-  const conflict=await waitStatus(stale.id,'conflict');assert.equal(conflict.intent.end,960);
+  const conflict=await waitStatus(stale.id,'conflict');assert.equal(conflict.intent.deadline,'16:00');
   assert.ok(conflict.message.includes('15 分钟'));
   rateLimit=1;
   const limited=await api('',{text,requestId:randomUUID()});
@@ -135,25 +136,31 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
         localStorage.setItem('rc.notes.legacy',JSON.stringify([{place:'旧手记',text:'保留',date:'周六'}]));
       });
       await page.goto(origin);
-      await page.locator('.hero h2').filter({hasText:'迁移前行程'}).waitFor();
+      const library=async()=>{
+        await page.getByRole('button',{name:'菜单',exact:true}).click();
+        await page.getByRole('button',{name:'我的行程',exact:true}).click();
+      };
+      await library();
+      await page.locator('#modal .choice').filter({hasText:'迁移前行程'}).waitFor();
+      await page.locator('#dialog [data-act=close]').click();
       await page.locator('#plan-start textarea').fill('步行去老街拍照');
       await page.getByRole('button',{name:'帮我规划',exact:true}).click();
-      await page.getByText('从哪里出发并返回？本次可规划苏州站步行往返。',{exact:true}).waitFor();
+      await page.getByText('需要从哪里出发？',{exact:true}).waitFor();
       await page.close();page=await context.newPage();await page.goto(origin);
-      await page.locator('.plan-edit input').fill(text);
+      await page.locator('.plan-edit textarea').fill(text);
       await page.getByRole('button',{name:'提交调整'}).click();
       await until(()=>callbacks.length,'浏览器发起回程查询');
       await page.close();
       hold=false;callbacks.splice(0).forEach(f=>f());
       page=await context.newPage();await page.goto(origin);
-      await page.getByText(/16:15 回站/).waitFor();
-      await page.locator('.plan-edit input').fill('多逛半小时');
+      await page.locator('.rc-totals strong').getByText(/16:15/).waitFor();
+      await page.locator('.plan-edit textarea').fill('多逛半小时');
       await page.getByRole('button',{name:'提交调整'}).click();
-      await page.getByText(/16:45 回站/).waitFor();
+      await page.locator('.rc-totals strong').getByText(/16:45/).waitFor();
       const other=await context.newPage();await other.goto(origin);
       await Promise.all([page,other].map(p=>p.getByRole('button',{name:'采用这份方案'}).click()));
       await Promise.all([page,other].map(p=>p.locator('.hero h2').filter({hasText:'示例老街甲'}).waitFor()));
-      await page.getByRole('button',{name:'我的行程'}).click();
+      await library();
       await page.locator('#dialog[open]').waitFor();
       assert.equal(await page.locator('#modal .choice').filter({hasText:'苏州站往返'}).count(),1);
       await page.locator('#modal .choice').filter({hasText:'迁移前行程'}).click();
@@ -169,9 +176,10 @@ test('HTTP + SQLite：进程硬中断、幂等提交、修订与恢复', {timeou
       await other.locator('[data-act=change]').click();
       await other.locator('input[name=note]').fill('手工保留的备注');
       await other.getByRole('button',{name:'保存地点'}).click();
-      await other.locator('.plan-edit input').fill('少逛半小时');
+      await other.locator('#trip-view [data-act=planner]').click();
+      await other.locator('.plan-edit textarea').fill('少逛半小时');
       await other.getByRole('button',{name:'提交调整'}).click();
-      await other.getByText(/16:15 回站/).waitFor();
+      await other.locator('.rc-totals strong').getByText(/16:15/).waitFor();
       await other.getByRole('button',{name:'采用这份方案'}).click();
       await other.locator('#toast').filter({hasText:'已有行程包含更新'}).waitFor();
       assert.deepEqual(errors,[]);

@@ -1,7 +1,7 @@
 const services = {
-  search: 'place/text', around: 'place/around', walk: 'direction/walking',
+  reverse:'../v3/geocode/regeo', search: 'place/text', around: 'place/around', place:'place/detail', walk: 'direction/walking',
   car: 'direction/driving', ride: 'direction/bicycling', bus:'direction/transit/integrated',
-  forecast:'../v4/etd/driving', staticmap:'../v3/staticmap'
+  forecast:'../v4/etd/driving', staticmap:'../v3/staticmap',lineColors:'../v3/bus/lineid'
 };
 
 export class MapError extends Error {
@@ -31,23 +31,8 @@ export async function queryMap(tool, params, signal) {
   if (tool==='forecast' && String(data?.errcode)==='0') return data;
   if (data?.status !== '1' || tool==='forecast' || tool==='staticmap') {
     const code = String(data?.infocode ?? data?.errcode ?? '未知');
-    if (tool==='forecast' && code==='10012') throw new MapError('高德未来驾车规划未开通（10012）');
+    if (tool==='forecast' && code==='10012') throw Object.assign(new MapError('高德未来驾车规划未开通（10012）'),{code});
     throw new MapError('高德服务返回 ' + code, ['10004','10015','10016','10021','10019','10020'].includes(code));
   }
   return data;
-}
-
-// Explicit example mode and integration fixtures share the same provider response shape.
-export function exampleResponse(tool, params) {
-  const places = [
-    {id:'example-origin', name:'苏州站', location:'120.606,31.329', type:'交通设施服务;火车站', cityname:'苏州市'},
-    {id:'example-a', name:'示例老街甲', location:'120.594,31.318', type:'风景名胜', cityname:'苏州市'},
-    {id:'example-b', name:'示例老街乙', location:'120.624,31.312', type:'风景名胜', cityname:'苏州市'}
-  ];
-  if (tool === 'search') return {status:'1', pois:[places[0]]};
-  if (tool === 'around') return {status:'1', pois:places.slice(1)};
-  const outward = params.origin === places[0].location;
-  const firstStreet = [params.origin,params.destination].includes(places[1].location);
-  const minutes = firstStreet ? (outward ? 35 : 40) : 55;
-  return {status:'1', route:{paths:[{cost:{duration:String(minutes * 60)},distance:String(minutes * 65)}]}};
 }

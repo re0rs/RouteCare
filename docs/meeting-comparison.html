@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>换一家，谁能少走多久？ · RouteCare 会合设计</title>
+<style>
+*{box-sizing:border-box}
+:root{font:16px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:#162943;background:#f5f7fb;--blue:#1857c5;--muted:#52657c;--rule:#dce4ef;--extra:#cd6519}
+body,h1,h2,p{margin:0}body{font-variant-numeric:tabular-nums}main{max-width:1100px;margin:auto;padding:32px 32px 56px}
+header,.line,.legend,.choices,.heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid var(--rule);padding-bottom:16px;color:var(--muted);font-size:14px}
+header strong{font-size:18px;color:var(--blue)}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.3;margin:30px 0 10px}h2{font-size:20px}
+p{color:var(--muted)}button,select,input{font:inherit;color:inherit;accent-color:var(--blue)}
+button,select{cursor:pointer;border:1px solid var(--rule);border-radius:9px;background:white;padding:8px 14px;min-height:44px}
+button:hover,select:hover{border-color:var(--blue)}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #82b0fa;outline-offset:2px}
+.line{margin:22px 0 18px}.line label{font-weight:650}.line button{margin-left:auto;color:var(--blue)}
+.paper{border:1px solid var(--rule);border-radius:18px;background:white;padding:24px;box-shadow:0 4px 15px #192c4b06}
+.choices{gap:6px}.choices button{font-weight:550;font-size:15px;border:0;background:#f1f4f9}
+.choices button[aria-pressed=true]{color:#fff;background:var(--blue)}
+.controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.63fr);gap:24px;align-items:center;margin-top:20px;padding-bottom:20px;border-bottom:1px solid var(--rule)}
+#selection{color:var(--blue);font-size:24px;line-height:1.4;margin-bottom:5px}
+#reason,#source,.note,.legend,.controls label,footer{color:var(--muted);font-size:14px}
+.controls label{display:flex;justify-content:space-between;gap:8px;color:#263d58;font-weight:600}
+input[type=range]{margin:4px 0;width:100%;height:25px;display:block;cursor:pointer}
+output{color:var(--blue)}.note{display:flex;justify-content:space-between}
+.heading{justify-content:space-between;margin:24px 0 10px}
+.legend span:before{content:"";display:inline-block;background:#3982ca;width:16px;height:8px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.legend span+span:before{background:var(--extra)}
+.row{display:grid;grid-template-columns:1.6fr repeat(3,1fr) repeat(5,.82fr);align-items:center;gap:8px;padding:12px;border-bottom:1px solid var(--rule)}
+.labels,.metric{text-align:center}.labels{font-size:14px;font-weight:500;color:var(--muted)}.labels span:first-child{text-align:left}
+.row.selected{background:#ecf5ff;border-radius:10px;border-bottom-color:transparent}
+.row strong{font-size:15px;line-height:1.5}.selected strong,.value{color:var(--blue)}.value{font-weight:700}
+.member{display:grid;gap:5px;position:relative;text-align:center}
+.member input{width:100%;min-width:0;text-align:center;padding:4px;border:1px solid #dbe6f2;border-radius:7px;background:white;font-size:16px}
+.member input:invalid{border-color:#cf480c}input::-webkit-inner-spin-button{appearance:none}
+.rail{display:flex;height:7px;border-radius:2px;background:#e5ebf4;overflow:hidden}
+.rail i{background:#3982ca}.rail i+i{background:var(--extra)}
+.member small{color:#824110;line-height:1.25}.metric span,.member span{display:none}
+#baseline{margin:16px 0 0;font-size:15px}
+#summary{color:#243c58;background:#eef3fa;border-radius:10px;padding:14px 18px;margin-top:18px}
+#source{margin-top:12px}footer{margin-top:22px}footer b{color:#233b58}
+@media(max-width:850px){
+ main{padding:18px 14px 36px}.paper{padding:16px}.controls{grid-template-columns:1fr;gap:14px}
+ .row{grid-template-columns:repeat(15,minmax(0,1fr));gap:10px 4px;padding:14px 8px}.labels{display:none}
+ .row strong{grid-column:1/-1}.member{grid-column:span 5}.metric{grid-column:span 3}
+ .metric span,.member span{display:block;color:var(--muted);font-size:13px}
+ .member input{min-height:40px}.line{gap:8px}.line label{width:100%}.line select{max-width:72%;padding:8px}
+ .choices{display:grid;grid-template-columns:1fr 1fr}.choices button{padding:8px 4px}
+}
+@media(max-width:380px){.metric span{font-size:12px}.paper{padding:12px}.line button{padding:6px 9px}}
+</style>
+<main>
+  <header><strong>RouteCare　路克</strong><span>会合设计 · 交互附录</span></header>
+  <h1>换一家，谁能少走多久？</h1>
+  <p>修改每个人的路线分钟数，比较不同目标下的选择。所有计算都在本页完成，不会改动行程。</p>
+  <div class="line">
+    <label for="example">对照场景</label>
+    <select id="example">
+      <option>三人聚餐 · 高德复查</option>
+      <option>一人无论去哪都远</option>
+      <option>换店能帮远处的人省很多时间</option>
+      <option>所有人都更慢，差值却更小</option>
+    </select>
+    <button id="reset">重置</button>
+  </div>
+  <section class="paper" aria-label="会合点选择">
+    <div class="choices" role="group" aria-label="比较目标">
+      <button data-key="score">兼顾效率与公平</button><button data-key="total">全组少赶路</button>
+      <button data-key="longest">尽快到齐</button><button data-key="wait">同时走，少等人</button>
+    </div>
+    <div class="controls">
+      <div aria-live="polite"><h2 id="selection"></h2><p id="reason"></p></div>
+      <div>
+        <label for="weight">对最大额外用时的重视程度 <output id="lambda" for="weight"></output></label>
+        <input id="weight" type="range" min="0" max="2" step="0.1" value="1">
+        <div class="note"><span>看人均用时</span><span>更照顾多绕路的人</span></div>
+      </div>
+    </div>
+    <div class="heading">
+      <h2>成员用时对比</h2>
+      <div class="legend"><span>个人最快</span><span>额外用时（分钟）</span></div>
+    </div>
+    <div id="matrix"></div>
+    <p id="baseline"></p>
+    <p id="summary"></p>
+    <p id="source"></p>
+  </section>
+  <footer><b>怎样读这张表</b>　每人的最快用时取自当前所有候选。橙色部分表示去这家比自己最快的选择多花多久。参考分等于人均用时加上 λ 乘以最大额外用时，越小越好。合计单位为人分钟，等候指同时出发时最早到者的等待时间。<br>本页只比较时间。实际决策还要核对出发窗口、交通方式、步行、换乘、费用和营业情况。修改数字后为假设推演，刷新可恢复原始数据。</footer>
+</main>
+<script>
+// The design appendix contains review snapshots only. No application imports or network access.
+const scenarios=[
+  [['牡丹园',51,82,21],['上地华联',66,73,53],['悦茂购物中心',74,72,54],['西直门凯德 MALL',38,72,38]],
+  [['甲 · 靠近两人',22,60,25],['乙 · 地理中心',48,58,49]],
+  [['甲 · 靠近两人',80,10,10],['乙 · 照顾远者',40,32,32]],
+  [['甲 · 用时较少',30,45,60],['乙 · 用时接近',55,58,62]]
+];
+const byId=id=>document.getElementById(id);
+const example=byId('example'),weight=byId('weight'),matrix=byId('matrix');
+const buttons=[...document.querySelectorAll('[data-key]')];
+const metrics={total:'合计',longest:'最长',wait:'等候',extra:'最大额外',score:'参考分'};
+const clean=x=>Number(x.toFixed(2));
+let objective,people,rows;
+function load(){
+  objective='score';weight.value='1';
+  const n=example.selectedIndex;
+  people=n<2?['达官营','北街家园','北科']:['成员一','成员二','成员三'];
+  matrix.innerHTML='<div class="row labels">'+['候选地点',...people,...Object.values(metrics)].map(x=>'<span>'+x+'</span>').join('')+'</div>';
+  rows=scenarios[n].map(([name,...minutes])=>{
+    const row=document.createElement('div');
+    row.className='row';
+    row.innerHTML='<strong>'+name+'</strong>'+people.map((person,i)=>
+      '<label class="member"><span>'+person+'</span><input type="number" aria-label="'+name+'，'+person+'用时（分钟）" min="0" max="1440" step="1" required value="'+minutes[i]+'">'+
+      '<div class="rail"><i></i><i></i></div><small></small></label>').join('')+
+      Object.entries(metrics).map(([key,title])=>'<div class="metric" data-metric="'+key+'"><span>'+title+'</span><b></b></div>').join('');
+    matrix.append(row);
+    return {name,row,cells:[...row.querySelectorAll('input')]};
+  });
+  update();
+}
+function update(){
+  buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===objective)));
+  weight.disabled=objective!=='score';
+  const ratio=Number(weight.value);
+  byId('lambda').textContent='λ = '+ratio.toFixed(1);
+  if(rows.some(r=>r.cells.some(c=>!c.validity.valid))){
+    byId('selection').textContent='请填入 0 到 1440 的整数分钟';
+    for(const r of rows){
+      r.row.classList.remove('selected');
+      r.row.querySelectorAll('b,small').forEach(el=>el.textContent='—');
+      r.row.querySelectorAll('i').forEach(el=>el.style.width='0');
+    }
+    for(const id of ['reason','baseline','summary','source'])byId(id).textContent='';
+    return;
+  }
+  const times=rows.map(r=>r.cells.map(c=>c.valueAsNumber));
+  const baseline=people.map((p,i)=>Math.min(...times.map(t=>t[i])));
+  const scale=Math.max(1,...times.flat());
+  const facts=times.map((t,i)=>{
+    const delta=t.map((v,k)=>v-baseline[k]);
+    const total=t.reduce((a,b)=>a+b,0),extra=Math.max(...delta),longest=Math.max(...t);
+    return {i,t,delta,total,extra,longest,wait:longest-Math.min(...t),score:total/people.length+ratio*extra};
+  });
+  const sorted=[...facts].sort((a,b)=>a[objective]-b[objective]||a.total-b.total);
+  const best=sorted[0];
+  const winners=sorted.filter(f=>Math.abs(f[objective]-best[objective])<1e-8);
+  for(const f of facts){
+    const {row,cells}=rows[f.i];
+    row.classList.toggle('selected',winners.includes(f));
+    cells.forEach((input,k)=>{
+      const cell=input.parentElement;
+      cell.querySelector('i').style.width=baseline[k]/scale*100+'%';
+      cell.querySelector('i+i').style.width=f.delta[k]/scale*100+'%';
+      cell.querySelector('small').textContent='+'+f.delta[k]+' 分';
+    });
+    row.querySelectorAll('[data-metric]').forEach(el=>{
+      const key=el.dataset.metric;
+      el.querySelector('b').textContent=clean(f[key]);
+      el.classList.toggle('value',objective===key);
+    });
+  }
+  const names=winners.map(f=>rows[f.i].name).join('、');
+  byId('selection').textContent=(winners.length>1?'并列 · ':'')+names;
+  byId('reason').textContent=({
+    score:'最低参考分 '+clean(best.score)+'，综合人均时间和个人最大额外用时。',
+    total:'三人合计最少 '+best.total+' 人分钟，不计到店后等人。',
+    longest:'同时出发，最快 '+best.longest+' 分钟后人齐。',
+    wait:'同时出发，最早到的人等 '+best.wait+' 分钟。还需核对是否有人因此多赶路。'
+  })[objective];
+  byId('baseline').textContent='个人最快　'+people.map((p,k)=>p+' '+baseline[k]+' 分钟').join('　');
+  const next=sorted[1];
+  const difference=next.t.map((m,i)=>m-best.t[i]);
+  const changes=difference.map((d,i)=>people[i]+(d===0?'用时不变':(d>0?'多花 ':'节省 ')+Math.abs(d)+' 分钟'));
+  byId('summary').textContent='从'+rows[best.i].name+'换到'+rows[next.i].name+'，'+changes.join('，')+'。'+
+    (best.total===next.total?'全组总用时不变。':'全组合计'+(best.total>next.total?'节省 ':'增加 ')+Math.abs(best.total-next.total)+' 人分钟。');
+  if(objective==='wait' && difference.every(d=>d<0)){
+    byId('summary').textContent+='当前等待最少的方案让三人都多赶了路。如果可以错峰，优先考虑较快的方案。';
+  }
+  const changed=rows.some(r=>r.cells.some(c=>c.valueAsNumber!==Number(c.defaultValue)));
+  byId('source').textContent=changed?'已修改的假设时间，仅用于推演。':example.selectedIndex===0?
+    '高德算路快照 · 2026 年 12 月 28 日 17:00 出发，按当次返回的公交和地铁方案取最快一条，含步行，不含打车。':'假设场景 · 仅用于比较决策目标。';
+}
+buttons.forEach(b=>b.onclick=()=>{objective=b.dataset.key;update()});
+example.onchange=load;byId('reset').onclick=load;
+matrix.oninput=weight.oninput=update;
+load();
+</script>
+</html>
